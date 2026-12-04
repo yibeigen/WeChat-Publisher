@@ -1,0 +1,27 @@
+# 网页版（Flask 应用 app.py）的实际运行依赖
+# 本清单已逐文件核对过全项目 import，只保留活代码真正用到的库：
+#   flask / flask-cors  → Web 服务与跨域
+#   requests            → 抓取公众号文章与媒体资源
+#   playwright          → 动态渲染抓取正文（downloader.py 里的 sync_playwright 通路）
+#   python-docx         → Word 导出（own_export/docx_engine.py、合集导出）
+#   beautifulsoup4      → HTML 清洗与纯文本提取（md/txt 引擎）
+#   markdownify         → HTML 转 Markdown（md_engine、合集导出）
+#   Pillow              → 图片等比压缩（image_engine）
+#   openpyxl            → 合集 xlsx 索引清单导出（folder_export.py）
+#   cryptography        → 微信侧通道：自签 CA 与按域名动态签发叶子证书（wechat_client/cert_store.py）
+# 说明：reportlab、curl_cffi 全项目零引用，已移除；
+#       桌面端/打包相关依赖（pywebview、mitmproxy 等）已随死代码归档进 _attic
+
+flask>=3.0
+flask-cors>=4.0
+requests>=2.31
+playwright>=1.40
+python-docx>=1.1
+beautifulsoup4>=4.12
+markdownify>=0.13
+Pillow>=10.0
+openpyxl>=3.1
+# 【32 位解释器注意】venv312 为 32 位 Python 3.12，cryptography 必须用官方源
+# 装预编译 win32 wheel（清华等镜像无 32 位包）：
+#   pip install cryptography --only-binary=:all: -i https://pypi.org/simple
+cryptography>=48.0

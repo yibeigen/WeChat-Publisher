@@ -1,0 +1,781 @@
+/* ─────────────────────────────────────────────────────────
+ * archive-theme.css
+ * 微信公众号文章出版归档工具专属样式
+ * 设计目标：浅色、卡片式、顶部 tab 导航，对齐用户截图风格
+ * ───────────────────────────────────────────────────────── */
+
+/* 覆盖 style.css 中 body 的隐藏滚动条，保证归档页面可以纵向滚动 */
+body.wechat-theme {
+    overflow: auto;
+    background: var(--archive-bg);
+}
+
+/* 基础变量：浅色模式（硬朗高精密工程风） */
+:root {
+    --archive-bg: #f4f4f5;
+    --archive-card-bg: #ffffff;
+    --archive-primary: #09090b;
+    --archive-primary-hover: #18181b;
+    --archive-accent: #2563eb;
+    --archive-text: #09090b;
+    --archive-text-secondary: #52525b;
+    --archive-border: #e4e4e7;
+    --archive-border-strong: #d4d4d8;
+    --archive-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    --archive-radius: 2px;
+    --archive-radius-sm: 2px;
+    --archive-spacing: 24px;
+    --archive-success: #059669;
+    --archive-warning: #d97706;
+    --archive-danger: #dc2626;
+}
+
+/* 暗色模式覆盖（硬朗碳纤黑客风） */
+body.wechat-theme.dark-mode,
+html.dark-mode body.wechat-theme {
+    --archive-bg: #09090b;
+    --archive-card-bg: #121215;
+    --archive-primary: #f4f4f5;
+    --archive-primary-hover: #ffffff;
+    --archive-text: #fafafa;
+    --archive-text-secondary: #a1a1aa;
+    --archive-border: #27272a;
+    --archive-border-strong: #3f3f46;
+    --archive-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    --archive-success: #10b981;
+    --archive-warning: #f59e0b;
+    --archive-danger: #ef4444;
+}
+
+/* 覆盖 style.css 给 #app 设置的 flex 横向布局，改为从上到下的块级布局 */
+#app.archive-app {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+}
+
+.archive-app {
+    min-height: 100vh;
+    background-color: var(--archive-bg);
+    color: var(--archive-text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding-bottom: 40px;
+}
+
+.archive-header,
+.archive-tabs,
+.archive-card {
+    background-color: var(--archive-card-bg);
+    border-radius: var(--archive-radius);
+    box-shadow: 2px 2px 0px rgba(0, 0, 0, 0.04);
+    border: 1px solid var(--archive-border);
+}
+
+/* 顶部标题栏 */
+.archive-header {
+    margin: 20px var(--archive-spacing);
+    margin-bottom: 0;
+}
+
+.archive-header-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 22px;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.archive-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* 品牌图标：替换原来的 14px 渐变圆点 */
+.archive-brand-logo {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    background-image: url("/assets/favicon.svg");
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+
+/* 暗色模式：换成深色描边版本 */
+html.dark-mode .archive-brand-logo,
+body.wechat-theme.dark-mode .archive-brand-logo {
+    background-image: url("/assets/logo-dark.svg");
+}
+
+.archive-brand-title {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--archive-text);
+    margin: 0;
+    letter-spacing: -0.02em;
+}
+
+.archive-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.archive-account-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 12px;
+    background: var(--archive-card-bg);
+    border: 1px solid var(--archive-border);
+    border-radius: var(--archive-radius-sm);
+    cursor: pointer;
+    box-shadow: 2px 2px 0px rgba(0, 0, 0, 0.03);
+    transition: all 0.12s ease;
+}
+
+.archive-account-card:hover {
+    border-color: var(--archive-border-strong);
+    background: var(--archive-bg);
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0px rgba(0, 0, 0, 0.06);
+}
+
+.archive-account-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 2px;
+    object-fit: cover;
+    border: 1px solid var(--archive-border-strong);
+    background: #fff;
+}
+
+.archive-account-info {
+    line-height: 1.3;
+}
+
+.archive-account-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--archive-text);
+}
+
+.archive-account-status {
+    font-size: 11px;
+    color: var(--archive-text-secondary);
+}
+
+.archive-account-status.online {
+    color: var(--archive-success);
+}
+
+.archive-account-status.offline {
+    color: var(--archive-danger);
+}
+
+.archive-header-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 14px;
+    background: var(--archive-card-bg);
+    border: 1px solid var(--archive-border-strong);
+    border-radius: var(--archive-radius-sm);
+    color: var(--archive-text);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    box-shadow: 2px 2px 0px rgba(0, 0, 0, 0.06);
+    transition: all 0.1s ease;
+}
+
+.archive-header-btn:hover {
+    background: var(--archive-bg);
+    border-color: var(--archive-text);
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0px rgba(0, 0, 0, 0.12);
+}
+
+.archive-header-btn:active {
+    transform: translate(1px, 1px);
+    box-shadow: 0px 0px 0px;
+}
+
+.archive-header-btn svg {
+    width: 16px;
+    height: 16px;
+}
+
+.archive-theme-btn .theme-icon-dark {
+    display: none;
+}
+
+html.dark-mode .archive-theme-btn .theme-icon-light {
+    display: none;
+}
+
+html.dark-mode .archive-theme-btn .theme-icon-dark {
+    display: inline;
+}
+
+/* 顶部导航 Tab */
+.archive-tabs {
+    margin: 14px var(--archive-spacing);
+    margin-bottom: 0;
+}
+
+.archive-tabs-inner {
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    overflow-x: auto;
+}
+
+.archive-tab {
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 18px;
+    border-radius: var(--archive-radius-sm);
+    color: var(--archive-text-secondary);
+    font-size: 13.5px;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: all 0.1s ease;
+    border: 1px solid transparent;
+}
+
+.archive-tab:hover {
+    color: var(--archive-text);
+    background: rgba(0, 0, 0, 0.05);
+}
+
+.archive-tab.active {
+    color: #ffffff;
+    background: #09090b;
+    border: 1px solid #09090b;
+    box-shadow: 2px 2px 0px rgba(0, 0, 0, 0.2);
+}
+
+html.dark-mode .archive-tab.active {
+    color: #09090b;
+    background: #f4f4f5;
+    border-color: #f4f4f5;
+    box-shadow: 2px 2px 0px #000;
+}
+
+/* 主内容区 */
+.archive-main {
+    margin: 18px var(--archive-spacing);
+}
+
+.archive-main-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+}
+
+.archive-section-card {
+    background: var(--archive-card-bg);
+    border: 1px solid var(--archive-border);
+    border-radius: var(--archive-radius);
+    box-shadow: 2px 2px 0px rgba(0, 0, 0, 0.04);
+    padding: 24px;
+    margin-bottom: 20px;
+}
+
+.archive-section-title {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 0 0 16px;
+    color: var(--archive-text);
+    letter-spacing: -0.01em;
+}
+
+.archive-section-subtitle {
+    font-size: 13px;
+    color: var(--archive-text-secondary);
+    margin-top: -10px;
+    margin-bottom: 16px;
+    line-height: 1.6;
+}
+
+/* 「关于」页里的作者名片入口 */
+.archive-author-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 12px;
+    margin: 0 -12px;
+    border-radius: var(--archive-radius-sm);
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.archive-author-card:hover,
+.archive-author-card:focus-visible {
+    background-color: rgba(37, 99, 235, 0.06);
+    outline: none;
+}
+
+.archive-author-card .archive-author-more {
+    flex-shrink: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--archive-primary);
+}
+
+/* 表单区域 */
+.archive-form-row {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.archive-input {
+    flex: 1;
+    min-width: 220px;
+    padding: 10px 14px;
+    border: 1px solid var(--archive-border-strong);
+    border-radius: var(--archive-radius-sm);
+    background: var(--archive-bg);
+    color: var(--archive-text);
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.archive-input:focus {
+    border-color: #09090b;
+    box-shadow: 2px 2px 0px rgba(0, 0, 0, 0.08);
+}
+
+/* ─────────────────────────────────────────────────────────
+   硬朗战术机械按钮 (Tactical / Neobrutalism Industrial Button)
+   对齐 uiverse.io 硬朗高质感：深色卡片、硬实投影、按下位移
+   ───────────────────────────────────────────────────────── */
+.archive-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 18px;
+    border-radius: 2px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    letter-spacing: 0.02em;
+    font-family: inherit;
+    transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.12s ease;
+}
+
+.archive-btn-primary {
+    color: #ffffff;
+    background: #09090b;
+    border: 1px solid #09090b;
+    box-shadow: 2px 2px 0px #27272a;
+}
+
+.archive-btn-primary:hover {
+    background: #18181b;
+    border-color: #27272a;
+    color: #ffffff;
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0px #09090b;
+}
+
+.archive-btn-primary:active {
+    transform: translate(1px, 1px);
+    box-shadow: 0px 0px 0px;
+}
+
+.archive-btn-secondary {
+    color: #09090b;
+    background: #ffffff;
+    border: 1px solid #18181b;
+    box-shadow: 2px 2px 0px #d4d4d8;
+}
+
+.archive-btn-secondary:hover {
+    background: #f4f4f5;
+    border-color: #09090b;
+    color: #09090b;
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0px #71717a;
+}
+
+.archive-btn-secondary:active {
+    transform: translate(1px, 1px);
+    box-shadow: 0px 0px 0px;
+}
+
+.archive-btn-danger {
+    color: #ffffff;
+    background: #dc2626;
+    border: 1px solid #991b1b;
+    box-shadow: 2px 2px 0px #7f1d1d;
+}
+
+.archive-btn-danger:hover {
+    background: #b91c1c;
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0px #7f1d1d;
+}
+
+.archive-btn-danger:active {
+    transform: translate(1px, 1px);
+    box-shadow: 0px 0px 0px;
+}
+
+.archive-btn-sm {
+    padding: 5px 12px;
+    font-size: 12px;
+    box-shadow: 1px 1px 0px #09090b;
+}
+.archive-btn-sm:hover {
+    box-shadow: 2px 2px 0px #09090b;
+}
+.archive-btn-secondary.archive-btn-sm {
+    box-shadow: 1px 1px 0px #d4d4d8;
+}
+.archive-btn-secondary.archive-btn-sm:hover {
+    box-shadow: 2px 2px 0px #71717a;
+}
+
+/* 暗色模式按钮适配 */
+html.dark-mode .archive-btn-primary,
+body.wechat-theme.dark-mode .archive-btn-primary {
+    color: #09090b;
+    background: #fafafa;
+    border-color: #ffffff;
+    box-shadow: 2px 2px 0px #000000;
+}
+html.dark-mode .archive-btn-primary:hover,
+body.wechat-theme.dark-mode .archive-btn-primary:hover {
+    background: #e4e4e7;
+    box-shadow: 3px 3px 0px #000000;
+}
+html.dark-mode .archive-btn-secondary,
+body.wechat-theme.dark-mode .archive-btn-secondary {
+    color: #fafafa;
+    background: #18181b;
+    border-color: #3f3f46;
+    box-shadow: 2px 2px 0px #000000;
+}
+html.dark-mode .archive-btn-secondary:hover,
+body.wechat-theme.dark-mode .archive-btn-secondary:hover {
+    background: #27272a;
+    border-color: #71717a;
+    box-shadow: 3px 3px 0px #000000;
+}
+
+/* ─────────────────────────────────────────────────────────
+   硬朗战术内嵌状态卡片 (Tactical In-Place Status Bar)
+   操作后直接在操作位原位展示，高对比黑客/工业风，绝不遮挡中央弹窗
+   ───────────────────────────────────────────────────────── */
+.tactical-status-box {
+    margin-top: 10px;
+    padding: 12px 14px;
+    background: #09090b;
+    color: #f4f4f5;
+    border: 1px solid #27272a;
+    border-left: 4px solid #71717a;
+    border-radius: 2px;
+    box-shadow: 2px 2px 0px rgba(0, 0, 0, 0.15);
+    font-size: 13px;
+    line-height: 1.5;
+    animation: fadeIn 0.15s ease;
+}
+
+.tactical-status-box.loading {
+    border-left-color: #3b82f6;
+    color: #93c5fd;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.tactical-status-box.success {
+    border-left-color: #10b981;
+}
+
+.tactical-status-box.error {
+    border-left-color: #ef4444;
+}
+
+.tactical-status-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.tactical-tag {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    padding: 2px 6px;
+    border-radius: 2px;
+    background: #18181b;
+    color: #a1a1aa;
+    border: 1px solid #27272a;
+}
+
+.tactical-tag.success {
+    background: rgba(16, 185, 129, 0.15);
+    color: #34d399;
+    border-color: rgba(16, 185, 129, 0.35);
+}
+
+.tactical-tag.error {
+    background: rgba(239, 68, 68, 0.15);
+    color: #f87171;
+    border-color: rgba(239, 68, 68, 0.35);
+}
+
+.tactical-time {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px;
+    color: #71717a;
+}
+
+.tactical-status-content {
+    font-size: 13px;
+    color: #e4e4e7;
+    margin-bottom: 8px;
+    word-break: break-all;
+}
+
+.tactical-chip {
+    display: inline-block;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px;
+    padding: 1px 6px;
+    background: #18181b;
+    border: 1px solid #3f3f46;
+    border-radius: 2px;
+    color: #a1a1aa;
+    margin-left: 6px;
+}
+
+.tactical-status-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed #27272a;
+}
+
+.archive-spin {
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: archive-spin 0.7s linear infinite;
+}
+
+@keyframes archive-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* 公众号卡片网格 */
+.archive-account-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 18px;
+}
+
+.archive-account-item {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 18px;
+    background: var(--archive-bg);
+    border: 1px solid var(--archive-border);
+    border-radius: var(--archive-radius-sm);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.archive-account-item:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--archive-shadow);
+}
+
+.archive-account-item img {
+    width: 56px;
+    height: 56px;
+    border-radius: 2px;
+    object-fit: cover;
+    border: 1px solid var(--archive-border-strong);
+    background: #fff;
+}
+
+.archive-account-meta {
+    flex: 1;
+    min-width: 0;
+}
+
+.archive-account-item-title {
+    font-size: 16px;
+    font-weight: 700;
+    margin: 0 0 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.archive-account-item-desc {
+    font-size: 13px;
+    color: var(--archive-text-secondary);
+    margin: 0;
+}
+
+.archive-account-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.archive-account-actions .archive-btn {
+    width: 80px;
+    padding: 7px 10px;
+    font-size: 12px;
+}
+
+/* 空状态 */
+.archive-empty {
+    text-align: center;
+    padding: 60px 20px;
+    color: var(--archive-text-secondary);
+}
+
+.archive-empty img {
+    width: 120px;
+    opacity: 0.6;
+    margin-bottom: 16px;
+}
+
+/* 文章列表 */
+.archive-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+}
+
+.archive-article-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.archive-article-item {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px;
+    background: var(--archive-bg);
+    border: 1px solid var(--archive-border);
+    border-radius: var(--archive-radius-sm);
+}
+
+.archive-article-checkbox {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--archive-primary);
+    cursor: pointer;
+}
+
+.archive-article-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.archive-article-title {
+    margin: 0 0 6px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.archive-article-title a {
+    color: var(--archive-text);
+    text-decoration: none;
+}
+
+.archive-article-title a:hover {
+    color: var(--archive-primary);
+}
+
+.archive-article-meta {
+    margin: 0;
+    font-size: 12px;
+    color: var(--archive-text-secondary);
+}
+
+.archive-article-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* 分页/范围下载工具条 */
+.archive-pager {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    margin-top: 22px;
+}
+
+/* 响应式 */
+@media (max-width: 768px) {
+    .archive-header,
+    .archive-tabs,
+    .archive-main {
+        margin-left: 12px;
+        margin-right: 12px;
+    }
+
+    .archive-header-inner {
+        padding: 12px 16px;
+    }
+
+    .archive-brand-title {
+        font-size: 16px;
+    }
+
+    /* 窄屏下同步缩小品牌图标，避免标题栏被挤到换行 */
+    .archive-brand-logo {
+        width: 24px;
+        height: 24px;
+    }
+
+    .archive-account-card {
+        padding: 6px 10px;
+    }
+
+    .archive-account-info {
+        display: none;
+    }
+
+    .archive-section-card {
+        padding: 18px;
+    }
+
+    .archive-account-grid {
+        grid-template-columns: 1fr;
+    }
+}

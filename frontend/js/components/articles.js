@@ -1,0 +1,2515 @@
+/**
+ * articles.js
+ * 文章下载页面（参考出版归档控制台样式重写）
+ *
+ * 核心改进：
+ *  1. 总篇数徽章：工具栏常显「历史文章：共 N 篇」，加载中显示「已加载 X 篇…」
+ *  2. 自动加载：进入页面后自动循环翻页拉取文章列表。
+ *     通道说明（2026-10-21 起仅保留微信读书通道）：
+ *       · 通过右上角扫码登录微信读书后，可拉取该公众号在微信读书中收录的历史文章；
+ *       · 微信读书没收录的更早文章，可通过「导入数据包」补充本地历史档案。
+ *  3. 移除「按时间范围导出」（低频功能，界面更聚焦）
+ *  4. 多格式导出：Markdown / HTML / 纯文本 / PDF 多选 chips + 配图模式 + 批量导出
+ *  5. 单篇多格式下载：每行 MD / HTML / TXT / 原文 按钮，带本地缓存复用（重复下载秒回）
+ *  6. 本地即时搜索：数据全量在内存，搜索框输入即过滤，不再请求后端
+ */
+
+(function () {
+    "use strict";
+
+    // 每页拉取条数：50 篇/页
+    const PAGE_SIZE = 50;
+    // 翻页之间的间隔（毫秒）：旧值 400ms 太激进，会在连续翻页时触发微信读书
+    // 499 频控，导致抓取中途中断。这里放宽到 3 秒，给接口足够喘息时间。
+    const PAGE_DELAY_MS = 3000;
+
+    // ── 页面状态 ──
+    let accountsList = [];        // 已收藏公众号列表
+    let currentFakeId = "";       // 当前选中的公众号 fakeid
+    let currentAccountName = "";  // 当前公众号昵称（也作为下载文件夹名）
+    let allArticles = [];         // 当前公众号的全量文章
+    let selectedLinks = new Set();// 勾选的文章（以 link 为唯一键）
+    let downloadedLinks = new Set(); // 已下载过的文章链接索引（用于"已下载"徽章）
+    let isLoadingAll = false;     // 是否正在全量加载
+    let loadAbortFlag = false;    // 用户切换账号时中断加载循环
+    let loadInterrupted = false;  // 上次全量加载是否因限频/网络中断（决定按钮是"继续"还是"重来"）
+    let sortOldestFirst = false;  // 排序方向（默认从新到旧）
+    let exportTimer = null;       // 导出任务轮询定时器
+    let currentTaskId = null;     // 当前导出任务 id（停止按钮用）
+    // 通道模式：2026-10-21 起 MMTLS 原生直连已下线，固定使用微信读书通道（weread）。
+    // 说明：native（PC 微信直连）在 PC 微信 4.x 上签发的 key 没有历史列表权限
+    // （实测 ret=0 但 msg_count=0），点同步会陷入「弹向导→同步→0篇→再弹窗」的死循环，
+    // 故已备份并下线，仅保留微信读书通道 + 本地导入数据包两条可用路径。
+    let currentChannelMode = "weread";
+    let wizardAutoOpened = false;      // 直连向导自动唤起标记：每次只自动弹一次，防止死循环
+    let lastChannel = "weread";        // 后端本次实际使用的通道（client/weread/native）
+
+    // ── 导出进度面板的富信息状态（步骤条 / 看板 / 日志）──
+    let exportLogs = [];          // 日志行数组 [{cls, text}]，终端式渲染
+    let exportLogCurrent = "";    // 上一条已记录的"当前动作"文案，避免同一句重复刷屏
+    let exportLogResults = 0;     // 已写入日志的 results 条数（增量比对，新增一篇写一条）
+
+    /* ================= 工具函数 ================= */
+
+    function escapeHtml(text) {
+        if (text === null || text === undefined) return "";
+        return String(text)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#039;");
+    }
+
+    // 链接归一化：去掉查询参数再比较，避免同一篇文章因尾参不同被判为"未下载"
+    function normalizeLink(link) {
+        return String(link || "").split("?")[0];
+    }
+
+    function formatTime(ts) {
+        if (!ts) return "置顶"; // mp/cover 拿到的置顶推文没有发布时间
+        const d = new Date(ts * 1000);
+        if (isNaN(d.getTime())) return "未知时间";
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, "0");
+        const day = String(d.getDate()).padStart(2, "0");
+        return `${y}-${m}-${day}`;
+    }
+
+    async function fetchJSON(url, opts = {}) {
+        const res = await fetch(url, opts);
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, status: res.status, data };
+    }
+
+    function postJSON(url, body) {
+        return fetchJSON(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body)
+        });
+    }
+
+    function getHashParams() {
+        const hash = window.location.hash.replace("#", "");
+        const [page, query] = hash.split("?");
+        const params = {};
+        if (query) {
+            query.split("&").forEach(function (pair) {
+                const [k, v] = pair.split("=");
+                if (k) params[decodeURIComponent(k)] = decodeURIComponent(v || "");
+            });
+        }
+        return { page: page || "accounts", params: params };
+    }
+
+    /* ================= 工具栏选择的本地持久化 ================= */
+
+    // localStorage 键名：把「导出格式 / 配图模式 / 排序方向」记下来。
+    // 目的：用户选好参数后刷新页面（或换账号回来）时，选择保持不变，
+    // 避免"刷新后又变回默认值"导致误以为参数生效、导出结果不符预期。
+    const EXPORT_PREFS_KEY = "wp_export_prefs";
+
+    /** 读取已保存的工具偏好（解析失败/从未保存过都返回空对象，不影响页面初始化） */
+    function loadExportPrefs() {
+        try {
+            return JSON.parse(localStorage.getItem(EXPORT_PREFS_KEY)) || {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    /** 增量保存偏好：只覆盖传入的字段，其余保持原样 */
+    function saveExportPrefs(patch) {
+        try {
+            const cur = loadExportPrefs();
+            Object.assign(cur, patch);
+            localStorage.setItem(EXPORT_PREFS_KEY, JSON.stringify(cur));
+        } catch (e) { /* 隐私模式等禁用 localStorage 时静默跳过，不阻塞页面 */ }
+    }
+
+    /** 判断某个 <select> 里是否真的存在该值：防止旧存档里的选项已被删除导致选中异常 */
+    function selectHasOption(sel, value) {
+        if (!sel || !value) return false;
+        return Array.prototype.some.call(sel.options, function (o) { return o.value === value; });
+    }
+
+    /**
+     * 把本地保存的偏好回填到工具栏控件上。
+     * 必须在 container.innerHTML 渲染之后、数据表格渲染之前调用：
+     * 排序方向要在首次 renderTable 之前就位，否则首屏会是错的顺序。
+     */
+    function applyExportPrefs() {
+        const prefs = loadExportPrefs();
+
+        // 1) 导出格式 chips：存档里存的是选中格式的数组（如 ["md","html"]）
+        const fmts = Array.isArray(prefs.formats) ? prefs.formats : null;
+        if (fmts && fmts.length) {
+            document.querySelectorAll("#format-chips .fmt-chip").forEach(function (el) {
+                el.classList.toggle("active", fmts.indexOf(el.dataset.fmt) >= 0);
+            });
+        }
+
+        // 2) 配图模式（缩略图 / 原图 / 无图）
+        const imgSel = document.getElementById("image-mode");
+        if (selectHasOption(imgSel, prefs.imageMode)) imgSel.value = prefs.imageMode;
+
+        // 3) 排序方向（从新到旧 / 从旧到新）
+        const sortSel = document.getElementById("sort-order-select");
+        if (selectHasOption(sortSel, prefs.sortOrder)) {
+            sortSel.value = prefs.sortOrder;
+            sortOldestFirst = prefs.sortOrder === "oldest"; // 同步到内存变量，供 renderTable 使用
+        }
+    }
+
+    /* ================= 页面骨架 ================= */
+
+    window.renderArticlesPage = function (container) {
+        if (!container) container = document.getElementById("page-container");
+        const { params } = getHashParams();
+
+        container.innerHTML = `
+            <!-- 采集通道：已移除 MMTLS 直连，仅保留微信读书通道 -->
+            <div class="archive-section-card" style="padding:12px 18px;margin-bottom:14px;background:var(--archive-card-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius);">
+                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span style="font-weight:700;font-size:13px;letter-spacing:0.02em;color:var(--archive-text);">采集通道</span>
+                        <span style="padding:3px 10px;border-radius:2px;font-size:12px;background:var(--archive-bg);border:1px solid var(--archive-border);color:var(--archive-success,#10b981);font-weight:600;">● 微信读书通道</span>
+                        <span style="font-size:12.5px;color:var(--archive-text-secondary);">扫码登录后即可同步 · 100% 纯本地离线</span>
+                    </div>
+                    <div id="channel-badge-info" style="display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap;">
+                        <!-- 本次来源徽章：默认隐藏，拿到真实来源后由 updateActualChannelPill 显示 -->
+                        <span id="actual-channel-pill" style="display:none;padding:2px 8px;border-radius:2px;font-size:11.5px;background:var(--archive-bg);border:1px solid var(--archive-border);color:var(--archive-text-secondary);"></span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="archive-section-card">
+                <div class="archive-form-row" style="align-items:center;flex-wrap:wrap;gap:8px;">
+                    <select id="account-select" class="archive-input" style="min-width:240px;">
+                        <option value="">加载公众号列表中…</option>
+                    </select>
+                    <button id="load-all-btn" class="archive-btn archive-btn-primary" style="font-weight:700;">同步最新推文</button>
+                    <button id="import-articles-btn" class="archive-btn archive-btn-secondary">导入数据包</button>
+                    <!-- 微信读书登录入口：常显按钮（未登录=扫码登录 / 已登录=切换账号），点击拉起扫码弹窗 -->
+                    <span id="weread-status-pill" style="padding:3px 10px;border-radius:2px;font-size:12px;display:inline-flex;align-items:center;gap:5px;background:var(--archive-bg);border:1px solid var(--archive-border);">检查微信读书登录态…</span>
+                    <button id="weread-login-btn" class="archive-btn archive-btn-secondary" style="font-weight:600;">扫码登录微信读书</button>
+                    <!-- 退出登录：把当前账号从账号池移除，回到未登录状态 -->
+                    <button id="weread-logout-btn" class="archive-btn archive-btn-secondary" style="display:none;">退出登录</button>
+                </div>
+                <div id="account-info-bar" style="display:none;align-items:center;gap:12px;margin-top:14px;">
+                    <img id="account-avatar" src="" alt="" style="width:40px;height:40px;border-radius:4px;object-fit:cover;border:1px solid var(--archive-border);" onerror="this.style.display='none'">
+                    <div>
+                        <div id="account-name" style="font-weight:700;font-size:15px;"></div>
+                        <div id="account-fakeid" style="font-size:12px;color:var(--archive-text-secondary);font-family:ui-monospace,monospace;"></div>
+                    </div>
+                </div>
+                <p style="margin:10px 0 0;font-size:12px;color:var(--archive-text-secondary);">
+                    <b>微信读书通道</b>：微信读书里能看到的文章都能采集到。首次使用请点「扫码登录微信读书」，登录后账号池可自动轮换，无需重复扫码。
+                </p>
+            </div>
+
+            <div class="archive-section-card">
+                <div class="archive-toolbar" style="flex-wrap:wrap;gap:10px;">
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span id="count-badge" style="padding:5px 12px;border-radius:8px;font-size:13px;background:var(--archive-bg);border:1px solid var(--archive-border);color:var(--archive-text-secondary);">历史文章：<b id="count-num" style="color:var(--archive-text);">0</b> 篇</span>
+                        <!-- 加载状态条：明确告知"是否已加载完所有文章" -->
+                        <span id="load-status" style="font-size:12.5px;font-weight:600;"></span>
+                        <button id="select-all-btn" class="archive-btn archive-btn-secondary archive-btn-sm">全选</button>
+                        <button id="deselect-all-btn" class="archive-btn archive-btn-secondary archive-btn-sm">取消</button>
+                        <button id="invert-select-btn" class="archive-btn archive-btn-secondary archive-btn-sm">反选</button>
+                        <!-- 排序下拉：支持发布时间与阅读/点赞热度排序 -->
+                        <select id="sort-order-select" class="archive-input archive-input-sm" title="选择文章排列顺序">
+                            <option value="newest">排序：从新到旧</option>
+                            <option value="oldest">排序：从旧到新</option>
+                            <option value="reads">排序：按阅读量降序</option>
+                            <option value="likes">排序：按点赞量降序</option>
+                        </select>
+                        <input type="text" id="article-keyword" class="archive-input archive-input-sm" placeholder="搜索文章标题（本地即时过滤）" style="min-width:190px;">
+                    </div>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <span style="font-size:13px;color:var(--archive-text-secondary);">导出格式：</span>
+                        <div id="format-chips" style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <span class="fmt-chip active" data-fmt="md">Markdown</span>
+                            <span class="fmt-chip" data-fmt="html">HTML</span>
+                            <span class="fmt-chip" data-fmt="txt">纯文本</span>
+                            <span class="fmt-chip" data-fmt="docx">Word</span>
+                            <span class="fmt-chip" data-fmt="pdf">PDF</span>
+                        </div>
+                        <select id="image-mode" class="archive-input archive-input-sm" title="缩略图=下载后压缩体积小；原图=保留原始画质；无图=纯文字导出最快">
+                            <option value="thumbnail">缩略图</option>
+                            <option value="original">原图</option>
+                            <option value="none">无图</option>
+                        </select>
+                        <button id="export-selected-btn" class="archive-btn archive-btn-primary archive-btn-sm" disabled>批量导出</button>
+                        <button id="export-links-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="导出所选或当前全部文章的微信推文链接（支持复制与下载 TXT）">导出链接</button>
+                        <button id="export-title-links-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="导出所选或当前全部文章的标题与对应链接（支持复制与下载 TXT）">导出标题+链接</button>
+                    </div>
+                </div>
+                <div id="article-list" class="archive-article-list"></div>
+            </div>
+
+            <!-- 导出进度悬浮面板：固定在右下角（CSS position:fixed），滚动页面也始终可见。
+                 富信息布局：头部状态+计时 → 五步阶段条 → 百分比进度条 →
+                 篇目进度看板 → 实时执行日志终端 → 完成后的合集下载与打开文件夹 -->
+            <div id="export-task-card" class="export-float-panel" style="display:none;">
+                <!-- 头部：转圈图标 + 状态文案 + 计时徽章 + 终止按钮 -->
+                <div class="export-float-head">
+                    <div class="export-float-title">
+                        <span class="export-spinner" id="task-spinner"></span>
+                        <span id="task-status-text">正在导出</span>
+                    </div>
+                    <div class="export-float-actions">
+                        <span class="export-timer-badge" title="任务已运行时长">⏱ <b id="task-timer">00:00</b></span>
+                        <button id="cancel-task-btn" class="archive-btn archive-btn-danger archive-btn-sm">终止任务</button>
+                    </div>
+                </div>
+
+                <!-- 五步阶段条：容器由 JS 填充（准备 / 下载 / 校验 / 排版 / 打包） -->
+                <div id="task-steps" class="export-steps"></div>
+
+                <!-- 当前动作 + 百分比 + 进度条 -->
+                <div class="export-progress-line">
+                    <span id="task-current" class="export-current-text">正在准备导出…</span>
+                    <b id="task-percent" class="export-percent">0%</b>
+                </div>
+                <div class="export-float-bar-track">
+                    <div id="task-bar" class="export-float-bar animating"></div>
+                </div>
+
+                <!-- 篇目进度看板：每篇一个小卡片，绿=成功 / 红=失败 / 灰=待处理 -->
+                <div class="export-board-head">
+                    <span>[TASK MONITOR] 实时下载篇目进度看板</span>
+                    <b id="task-board-count">已处理 0/0 篇</b>
+                </div>
+                <div id="task-board" class="export-board"></div>
+
+                <!-- 实时执行日志：终端式黑底、自动向下滚动、可一键清空 -->
+                <div class="export-board-head">
+                    <span>[SYSTEM LOG] 实时执行日志（自动向下滚动）</span>
+                    <button id="clear-log-btn" class="export-link-btn">清空日志</button>
+                </div>
+                <div id="task-log" class="export-log"></div>
+
+                <!-- 完成后的操作区：合集下载链接 + 整包 ZIP 下载 + 打开文件夹（进行中隐藏） -->
+                <div id="task-done-actions" style="display:none;">
+                    <div id="collection-links" style="display:none;">
+                        <div class="export-float-subtitle">合并合集文件（全部文章合成一份）</div>
+                        <div id="collection-links-grid" class="export-float-links"></div>
+                    </div>
+                    <!-- 整包 ZIP 下载：分篇独立文章（按格式各打包一个）+ 整个合集文件夹 -->
+                    <div id="bundle-links" style="display:none;">
+                        <div class="export-float-subtitle">分篇独立文章压缩包（每种格式一个 ZIP）</div>
+                        <div id="bundle-single-grid" class="export-float-links"></div>
+                        <div class="export-float-subtitle">合集压缩包（整个导出文件夹，含图片与清单表）</div>
+                        <div id="bundle-folder-grid" class="export-float-links"></div>
+                    </div>
+                    <button id="open-folder-btn" class="archive-btn archive-btn-primary archive-btn-sm" style="width:100%;">打开下载文件夹</button>
+                </div>
+            </div>
+        `;
+
+        addExtraStyles();
+        // 回填上次保存的工具偏好（导出格式 / 配图模式 / 排序方向）：
+        // 这样刷新页面后选择不会被重置，导出参数始终与用户上一次设置一致。
+        applyExportPrefs();
+        bindEvents();
+
+        if (!params.fake_id) {
+            // 没有 hash 参数：仍然展示下拉，让用户直接在这里选公众号
+            initAccountSelect("");
+            return;
+        }
+        initAccountSelect(params.fake_id);
+    };
+
+    /**
+     * 补充本页专用的小样式（格式 chips / 已下载徽章 / 表格）
+     */
+    function addExtraStyles() {
+        if (document.getElementById("article-extra-css")) return;
+        const style = document.createElement("style");
+        style.id = "article-extra-css";
+        style.textContent = `
+            .archive-input-sm { min-width: auto; padding: 7px 10px; font-size: 13px; }
+            .fmt-chip {
+                padding: 5px 12px; border-radius: 7px; font-size: 12.5px; font-weight: 600;
+                border: 1px solid var(--archive-border); background: var(--archive-card-bg);
+                color: var(--archive-text-secondary); cursor: pointer; user-select: none;
+            }
+            .fmt-chip.active {
+                background: rgba(37, 99, 235, 0.10);
+                border-color: var(--archive-primary);
+                color: var(--archive-primary);
+            }
+            .article-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+            .article-table th, .article-table td {
+                padding: 9px 8px; text-align: left; border-bottom: 1px solid var(--archive-border);
+            }
+            .article-table th { font-size: 12px; color: var(--archive-text-secondary); font-weight: 600; }
+            .article-table tr:hover td { background: var(--archive-bg); }
+            .article-table .t-title a { color: var(--archive-text); font-weight: 500; text-decoration: none; }
+            .article-table .t-title a:hover { color: var(--archive-primary); text-decoration: underline; }
+            .article-table .t-date { white-space: nowrap; color: var(--archive-text-secondary); font-size: 12.5px; }
+            .article-table .t-actions { white-space: nowrap; display: flex; gap: 4px; }
+            .article-table .t-actions .archive-btn {
+                padding: 3px 8px; font-size: 11px; font-weight: 700;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+                border-radius: 3px; letter-spacing: 0.02em;
+            }
+            .article-table .t-actions .one-dl[data-fmt="md"] {
+                background: #09090b; color: #ffffff; border-color: #27272a;
+            }
+            .article-table .t-actions .one-dl[data-fmt="md"]:hover {
+                background: #27272a;
+            }
+            .article-table .t-actions .one-dl[data-fmt="docx"] {
+                background: #ffffff; color: #2563eb; border-color: #bfdbfe;
+            }
+            .article-table .t-actions .one-dl[data-fmt="docx"]:hover {
+                background: #eff6ff; border-color: #3b82f6;
+            }
+            .article-table .t-actions .one-dl[data-fmt="html"] {
+                background: #ffffff; color: #475569; border-color: #cbd5e1;
+            }
+            .article-table .t-actions .one-dl[data-fmt="html"]:hover {
+                background: #f8fafc; border-color: #94a3b8;
+            }
+            .article-table .t-actions .one-dl[data-fmt="pdf"] {
+                background: #ffffff; color: #dc2626; border-color: #fecaca;
+            }
+            .article-table .t-actions .one-dl[data-fmt="pdf"]:hover {
+                background: #fef2f2; border-color: #ef4444;
+            }
+            .dl-badge {
+                display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 2px;
+                font-size: 10.5px; font-weight: 700; vertical-align: 1px;
+                background: #059669; color: #ffffff;
+                font-family: ui-monospace, monospace;
+            }
+            .checkbox-lg { width: 15px; height: 15px; cursor: pointer; accent-color: #09090b; }
+            /* 文章列表滚动容器：限高内滚，几千篇也不把页面撑长；表头吸顶常驻 */
+            .article-scroll-wrap {
+                max-height: 65vh; overflow-y: auto;
+                border: 1px solid var(--archive-border); border-radius: 4px;
+            }
+            .article-scroll-wrap .article-table thead th {
+                position: sticky; top: 0; z-index: 5;
+                background: var(--archive-card-bg);
+                box-shadow: 0 1px 0 var(--archive-border);
+            }
+
+            /* ── 导出进度悬浮面板：fixed 固定在右下角，任何滚动位置都看得见 ──
+               内容变丰富（步骤条/看板/日志），所以加宽到 560px 并限高内滚 */
+            .export-float-panel {
+                position: fixed;
+                right: 22px;
+                bottom: 22px;
+                z-index: 9000;
+                width: 560px;
+                max-width: calc(100vw - 32px);
+                max-height: 82vh;
+                overflow-y: auto;
+                padding: 14px 16px;
+                background: var(--archive-card-bg, #fff);
+                border: 1px solid var(--archive-border);
+                border-radius: 14px;
+                box-shadow: 0 16px 40px rgba(0, 0, 0, 0.20), 0 4px 10px rgba(0, 0, 0, 0.08);
+                animation: exportPanelIn .3s cubic-bezier(0.16, 1, 0.3, 1);
+            }
+            @keyframes exportPanelIn {
+                from { opacity: 0; transform: translateY(16px) scale(.98); }
+                to   { opacity: 1; transform: translateY(0) scale(1); }
+            }
+            .export-float-head {
+                display: flex; justify-content: space-between; align-items: center;
+                gap: 8px; margin-bottom: 10px;
+            }
+            .export-float-title {
+                display: flex; align-items: center; gap: 8px;
+                font-size: 13.5px; font-weight: 700;
+            }
+            .export-float-actions { display: flex; align-items: center; gap: 8px; }
+            /* 计时徽章：等宽数字，秒数跳动时不抖动 */
+            .export-timer-badge {
+                display: inline-flex; align-items: center; gap: 3px;
+                font-size: 12px; font-variant-numeric: tabular-nums;
+                padding: 2px 9px; border-radius: 20px;
+                background: var(--archive-bg); border: 1px solid var(--archive-border);
+                color: var(--archive-text-secondary);
+            }
+            .export-float-bar-track {
+                height: 8px; border-radius: 5px;
+                background: var(--archive-bg);
+                border: 1px solid var(--archive-border);
+                overflow: hidden;
+            }
+            .export-float-bar {
+                height: 100%; width: 0%; border-radius: 5px;
+                background: var(--archive-primary);
+                transition: width .35s ease;
+            }
+            /* 进行中：进度条上叠加一条流动高光，直观表达"还在跑，没卡死" */
+            .export-float-bar.animating {
+                background-image: linear-gradient(90deg, var(--archive-primary) 0%, #93c5fd 50%, var(--archive-primary) 100%);
+                background-size: 200% 100%;
+                animation: exportBarFlow 1.3s linear infinite;
+            }
+            @keyframes exportBarFlow {
+                from { background-position: 200% 0; }
+                to   { background-position: -200% 0; }
+            }
+            /* ── 五步阶段条：已完成=绿点，进行中=蓝点+高亮文字 ── */
+            .export-steps { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 4px 0 12px; }
+            .export-step { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--archive-text-secondary); }
+            .export-step .step-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--archive-border); }
+            .export-step.done { color: var(--archive-text); }
+            .export-step.done .step-dot { background: var(--archive-success, #10b981); }
+            .export-step.active { color: var(--archive-primary); font-weight: 700; }
+            .export-step.active .step-dot {
+                background: var(--archive-primary);
+                box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+            }
+            .export-step .step-arrow { color: var(--archive-border); margin: 0 3px; }
+
+            /* ── 当前动作 + 百分比 ── */
+            .export-progress-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 0 6px; }
+            .export-current-text {
+                font-size: 12.5px; color: var(--archive-text-secondary);
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            }
+            .export-percent { font-size: 13px; color: var(--archive-success, #10b981); font-variant-numeric: tabular-nums; }
+
+            /* ── 看板/日志的分区标题行 ── */
+            .export-board-head {
+                display: flex; align-items: center; justify-content: space-between;
+                font-size: 12.5px; font-weight: 600; margin: 12px 0 6px;
+            }
+            .export-link-btn {
+                background: none; border: none; padding: 0; cursor: pointer;
+                color: var(--archive-primary); font-size: 12px;
+            }
+            .export-link-btn:hover { text-decoration: underline; }
+
+            /* ── 篇目进度看板：每篇一个小胶囊，绿=成功 / 红=失败 / 灰=待处理 ── */
+            .export-board { display: flex; flex-wrap: wrap; gap: 5px; max-height: 92px; overflow-y: auto; }
+            .export-board-chip {
+                font-size: 11px; padding: 2px 8px; border-radius: 6px;
+                border: 1px solid var(--archive-border); background: var(--archive-bg);
+                color: var(--archive-text-secondary);
+                max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            }
+            .export-board-chip.ok {
+                background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.40);
+                color: var(--archive-success, #10b981);
+            }
+            .export-board-chip.fail {
+                background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.40);
+                color: #ef4444;
+            }
+
+            /* ── 实时执行日志：终端式黑底，自动滚到底部 ── */
+            .export-log {
+                background: #0f172a; color: #cbd5e1;
+                font-family: Consolas, Monaco, "Courier New", monospace;
+                font-size: 11.5px; line-height: 1.65;
+                border-radius: 8px; padding: 8px 10px;
+                height: 128px; overflow-y: auto;
+                white-space: pre-wrap; word-break: break-all;
+            }
+            .export-log .log-time { color: #64748b; }
+            .export-log .log-line.ok  { color: #34d399; }
+            .export-log .log-line.err { color: #f87171; }
+            .export-log .log-line.sys { color: #93c5fd; }
+            .export-float-subtitle { font-size: 12.5px; font-weight: 600; margin: 10px 0 6px; }
+            .export-float-links { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+            /* 转圈指示器：转动即为"仍在进行中" */
+            .export-spinner {
+                width: 14px; height: 14px; flex-shrink: 0; border-radius: 50%;
+                border: 2px solid rgba(37, 99, 235, 0.25);
+                border-top-color: var(--archive-primary);
+                animation: exportSpin .7s linear infinite;
+            }
+            .export-spinner.done {
+                border-color: var(--archive-success, #10b981);
+                border-top-color: var(--archive-success, #10b981);
+                animation: none;
+            }
+            @keyframes exportSpin { to { transform: rotate(360deg); } }
+        `;
+        document.head.appendChild(style);
+    }
+
+    /* ================= 数据加载 ================= */
+
+    /**
+     * 初始化公众号下拉框，并按需自动选中
+     */
+    async function initAccountSelect(preferFakeId) {
+        const sel = document.getElementById("account-select");
+        try {
+            const { data } = await fetchJSON("/api/accounts");
+            accountsList = data.accounts || [];
+        } catch (err) {
+            sel.innerHTML = '<option value="">公众号列表加载失败</option>';
+            showToast("公众号列表加载失败", "error");
+            return;
+        }
+
+        if (!accountsList.length) {
+            sel.innerHTML = '<option value="">暂无收藏的公众号</option>';
+            document.getElementById("article-list").innerHTML = `
+                <div class="archive-empty" style="padding:24px 0;">
+                    <p>请先到「公众号管理」添加并收藏公众号</p>
+                    <button class="archive-btn archive-btn-primary" onclick="window.location.hash='accounts'">去公众号管理</button>
+                </div>`;
+            return;
+        }
+
+        sel.innerHTML = '<option value="">请选择公众号…</option>' + accountsList.map(function (a) {
+            const isImported = a.fakeid && (String(a.fakeid).startsWith("IMP_") || a.is_imported);
+            const tag = isImported ? "[直连] " : "[归档] ";
+            return `<option value="${escapeHtml(a.fakeid)}">${tag}${escapeHtml(a.nickname || a.account)}</option>`;
+        }).join("");
+
+        // 优先选中 hash 指定的；否则不自动选（避免一进页面就打接口）
+        const target = preferFakeId && accountsList.some(function (a) { return String(a.fakeid) === String(preferFakeId); })
+            ? preferFakeId : "";
+        if (target) sel.value = target;
+        syncLoadButtonState();
+
+        if (target) switchAccount(target);
+    }
+
+    /**
+     * 切换公众号：有会话缓存直接恢复（中断过的自动续拉），否则自动开始全量加载
+     */
+    async function switchAccount(fakeid) {
+        // 中断可能还在进行的旧加载循环
+        loadAbortFlag = true;
+        // 等待旧加载真正停下来（最多约 2 秒），避免新加载被 isLoadingAll 挡住
+        let waited = 0;
+        while (isLoadingAll && waited < 2000) {
+            await new Promise(function (r) { setTimeout(r, 50); });
+            waited += 50;
+        }
+
+        currentFakeId = String(fakeid);
+        const acc = accountsList.find(function (a) { return String(a.fakeid) === currentFakeId; });
+        currentAccountName = (acc && (acc.nickname || acc.account)) || "unknown";
+
+        // 顶部账号信息条
+        const bar = document.getElementById("account-info-bar");
+        if (acc) {
+            bar.style.display = "flex";
+            const avatar = document.getElementById("account-avatar");
+            avatar.style.display = "";
+            avatar.src = acc.round_head_img || acc.image || "";
+            document.getElementById("account-name").textContent = currentAccountName;
+            document.getElementById("account-fakeid").textContent = "fakeid: " + currentFakeId;
+        } else {
+            bar.style.display = "none";
+        }
+
+        // ── 优先读本地保存的文章列表（后端持久化），绝不自动重复抓取 ──
+        // 只有该公众号从未抓取过（无本地缓存）时才自动开始首次加载
+        let saved = null;
+        try {
+            const { data } = await fetchJSON(`/api/articles/cached-list/${encodeURIComponent(currentFakeId)}`);
+            if (data && data.cached) saved = data;
+        } catch (err) { /* 本地缓存读取失败按无缓存处理 */ }
+
+        if (saved && saved.articles && saved.articles.length) {
+            allArticles = saved.articles;
+            selectedLinks.clear();
+            loadInterrupted = !saved.done; // 上次没抓完 → 提示用户点"继续加载"
+            // 本次数据直接来自本地档案，没有联网：来源徽章如实标注
+            updateActualChannelPill(saved.is_imported ? "import" : "native");
+            refreshCountBadge();
+            renderTable();
+            setLoadButtonState(false);
+            if (saved.done) {
+                const savedDate = saved.updated_at ? new Date(saved.updated_at * 1000).toLocaleString() : "";
+                const el = document.getElementById("load-status");
+                if (el) {
+                    el.textContent = `[OK] 已加载全部历史文章（本地归档${saved.is_imported ? " · 导入数据包" : ""}，存档时间 ${savedDate}）`;
+                    el.style.color = "var(--archive-success, #10b981)";
+                }
+            } else {
+                // 上次没抓完：明确提示，等待用户主动续拉，不自动打接口
+                setLoadStatus("interrupted");
+            }
+        } else {
+            allArticles = [];
+            selectedLinks.clear();
+            loadInterrupted = false;
+            refreshCountBadge();
+            renderTable();
+            setLoadStatus("");
+            loadAllArticles(false); // 首次抓取该公众号
+        }
+    }
+
+    /**
+     * 全量加载文章：自动循环翻页，直到接口告知没有更多。
+     * 断点续拉：如果之前因限频中断，再次调用会从已加载位置继续，不从头来。
+     */
+    async function loadAllArticles(force) {
+        if (!currentFakeId) { showToast("请先选择公众号", "warning"); return; }
+        if (isLoadingAll) { showToast("正在加载中，请稍候…", "info"); return; }
+
+        if (force) {
+            // 强制重来：清空已有数据与选择
+            allArticles = [];
+            selectedLinks.clear();
+        }
+        // 若保留数据且已加载过（中断续拉），begin 从已有条数开始
+        const startBegin = allArticles.length;
+        const isResume = startBegin > 0;
+
+        isLoadingAll = true;
+        loadAbortFlag = false;
+        setLoadButtonState(true, isResume ? "继续加载…" : "加载中…");
+        setLoadStatus("loading");
+        setListPlaceholder(isResume ? "正在从断点继续加载…" : "正在加载全部文章…");
+
+        let begin = startBegin;
+        let hadError = false;
+        let needsCaptureOccurred = false;
+        // 【精准提示·2026-10-21】用于跨 catch/finally 传递"服务端限流"文案。
+        // 限流必须做成"常驻提示"，不能让 finally 里"暂无文章"之类逻辑把它覆盖掉。
+        let limitErrorMsg = "";
+        const ownerFakeId = currentFakeId; // 记录本次加载归属，防止切换账号后把数据写错缓存
+
+        try {
+            while (true) {
+                if (loadAbortFlag) break; // 用户切换了账号，立即停止
+
+                // 【强制刷新 · 2026-10-21】force（用户点了「重新加载」）时带上 refresh=1：
+                // 让后端绕过"只抓了一页的旧缓存"，真正重新联网把历史文章抓全。
+                // 为什么整轮每一页都带：本次这一轮的语义就是"以联网抓取结果为准"，
+                // 中途若又去读缓存，会被那份不完整的旧缓存再次截断。
+                const url = `/api/articles/list/${encodeURIComponent(currentFakeId)}?begin=${begin}&count=${PAGE_SIZE}&channel=${encodeURIComponent(currentChannelMode)}${force ? "&refresh=1" : ""}`;
+                const { ok, status, data } = await fetchJSON(url);
+
+                if (loadAbortFlag) break;
+
+                // MMTLS 直连已移除：正常情况下不会再返回 needs_capture；
+                // 若后端仍返回，统一按"暂无归档"处理，引导用户用微信读书通道或导入数据包
+                if (data && data.needs_capture) {
+                    needsCaptureOccurred = true;
+                    hadError = false;
+                    allArticles = [];
+                    setLoadStatus("");
+                    const listEl = document.getElementById("article-list");
+                    if (listEl) {
+                        listEl.innerHTML = `
+                            <div class="archive-empty" style="padding:36px 20px;text-align:center;">
+                                <p style="margin:0 0 10px;font-weight:700;color:var(--archive-text);">暂未获取到该公众号的文章</p>
+                                <p style="margin:0 auto 16px;max-width:520px;font-size:13px;line-height:1.8;color:var(--archive-text-secondary);">
+                                    请确认已扫码登录微信读书，且该公众号能在微信读书中搜索到；也可以用「导入数据包」补充本地历史档案。
+                                </p>
+                                <button class="archive-btn archive-btn-primary" onclick="document.getElementById('weread-login-btn') && document.getElementById('weread-login-btn').click()">扫码登录微信读书</button>
+                            </div>`;
+                    }
+                    break;
+                }
+
+                // 后端对限频返回 429 + 明确文案；未登录 401；其余错误统一提示
+                if (!ok || data.error) {
+                    hadError = true;
+                    const msg = data.error || `请求失败（HTTP ${status}）`;
+                    // 【精准提示·2026-10-21】识别"微信读书服务端限流"类错误。
+                    // 为什么单独处理：这类错误原来只弹一次 toast——toast 一闪而过、长文案会被截断，
+                    // 用户根本看不到"该怎么办"，于是反复点击同步，反而把服务端限流窗口越刷越长。
+                    // 这里改成"列表区常驻卡片 + 状态条"双通道展示，并给出两个可直接点击的出路。
+                    const isRateLimit = status === 429 || /限流|频率|保护性冷却|-2014|冷却/.test(msg);
+                    if (isRateLimit) {
+                        limitErrorMsg = msg;
+                        showToast("微信读书服务端限流：请查看下方提示选择处理方式", "warning");
+                    } else {
+                        showToast(msg, status === 429 ? "warning" : "error");
+                    }
+                    if (!allArticles.length) {
+                        if (isRateLimit) {
+                            renderRateLimitCard(msg);
+                        } else {
+                            document.getElementById("article-list").innerHTML = `
+                            <div class="archive-empty" style="padding:24px 0;">
+                                <p style="color:var(--archive-danger);">${escapeHtml(msg)}</p>
+                                ${status === 401 ? '<button class="archive-btn archive-btn-primary" onclick="window.location.reload()">刷新重试</button>' : ''}
+                            </div>`;
+                        }
+                    }
+                    break;
+                }
+
+                const pageArticles = data.articles || [];
+                // 记录后端本次实际使用的通道（client=微信客户端直连 / weread=微信读书 / native=本地归档 / import=导入），
+                // 并立刻在「本次来源」徽章上显示出来，让用户一眼看清这批文章是怎么来的。
+                if (data.channel) {
+                    lastChannel = data.channel;
+                    updateActualChannelPill(lastChannel);
+                }
+                // 按 link 去重合并（接口可能在翻页间返回重复条目）
+                const seen = new Set(allArticles.map(function (a) { return normalizeLink(a.link); }));
+                let added = 0;
+                pageArticles.forEach(function (a) {
+                    const key = normalizeLink(a.link);
+                    if (!key || seen.has(key)) return;
+                    seen.add(key);
+                    allArticles.push(a);
+                    added++;
+                });
+
+                renderTable(true); // 增量渲染：只追加新行，避免整表重建
+                refreshCountBadge();
+
+                // 【增量落盘·2026-10-21】每抓完一页就立刻把已拿到的数据写进本地缓存（静默，不弹提示）。
+                // 为什么必须在这里就存：原实现只在整个抓取循环结束的 finally 里存一次，
+                // 而抓 200+ 篇要翻 4~5 页、每页还间隔 3 秒，这几秒内数据只攒在内存里；
+                // 用户此刻一刷新页面，finally 根本来不及执行，内存数据全丢 → 下次进来从 0 重新抓。
+                // 改成"抓到一页落一页"后：中途刷新也能读回已抓到的部分（done=false，会提示"继续加载"），
+                // 真正实现用户要的"保存到本地、刷新不重来"。
+                // 注意：存到 ownerFakeId（本次加载归属的公众号），避免用户在抓取过程中切了公众号把数据写错档；
+                // 这里 done 传 false，只有 finally 里整轮确认抓完才改写成 true。
+                // 另外：只有本轮确实拿到数据时才落盘 —— 否则「重新加载」时若第一页就失败，
+                // 会用空列表把本地已有档案覆盖成 0 篇（数据凭空消失）。
+                if (allArticles.length) {
+                    await saveArticleList(ownerFakeId, false, true);
+                }
+
+                // 【全量抓取修复】用后端返回的 consumed（本页实际消费的原始条目数）
+                // 推进 offset，而不是去重后的 pageArticles.length —— 接口解析时会过滤掉
+                // 无标题/重复/keyword 不匹配的条目，两者通常不相等，用后者推进会错位漏页。
+                // 旧后端没有 consumed 字段时，回退到原来的推进方式以保持兼容。
+                const consumed = (typeof data.consumed === "number")
+                    ? data.consumed
+                    : (pageArticles.length || added);
+                begin += Math.max(1, consumed);
+
+                // 没有更多了：can_msg_continue 为 0，或本页没有消费到任何原始条目
+                if (!data.can_msg_continue || !consumed) break;
+
+                // 翻页间隔：温柔对待微信读书接口
+                await new Promise(function (r) { setTimeout(r, PAGE_DELAY_MS); });
+            }
+        } catch (err) {
+            console.error("全量加载失败:", err);
+            hadError = true;
+            showToast("加载失败：" + (err.message || err), "error");
+        } finally {
+            const aborted = loadAbortFlag; // 先快照，避免误读下一次加载的状态
+            isLoadingAll = false;
+            // 只有当前仍停留在发起加载的账号时，才更新它的缓存与按钮状态
+            if (currentFakeId === ownerFakeId) {
+                // 中断（但已拿到部分数据）→ 标记可续拉；正常结束 → 清除标记
+                loadInterrupted = hadError && allArticles.length > 0;
+                setLoadButtonState(false);
+                refreshCountBadge();
+                // 明确的完成/中断状态提示
+                if (needsCaptureOccurred) {
+                    setLoadStatus("");
+                } else if (limitErrorMsg) {
+                    // 【精准提示·2026-10-21】限流优先：状态条保留"服务端限流"口径，
+                    // 不清空、也不被"暂无文章"覆盖，用户一眼能看到原因和等待建议。
+                    setLoadStatus("rate_limit");
+                } else if (loadInterrupted) {
+                    setLoadStatus("interrupted");
+                } else if (allArticles.length) {
+                    setLoadStatus("done");
+                } else {
+                    setLoadStatus("");
+                    if (!hadError) {
+                        setListPlaceholder("该公众号暂无文章，或接口未返回数据");
+                    }
+                }
+
+                // ── 自动保存到本地（后端持久化）──
+                // 只要抓到了数据就存：完整抓完存 done=true；中断也存 done=false（下次提示续拉）。
+                // 之后进页面直接用这份本地缓存，不再重复调用微信读书接口。
+                if (allArticles.length) {
+                    saveArticleList(ownerFakeId, loadInterrupted ? false : !aborted);
+                }
+            }
+        }
+    }
+
+    /**
+     * 把当前公众号的文章列表保存到后端本地磁盘（持久化缓存）
+     * @param {string} fakeid  归属公众号 fakeid（用本次加载的 ownerFakeId，避免串档）
+     * @param {boolean} done   是否已完整抓完（false = 还没抓完，下次提示"继续加载"）
+     * @param {boolean} silent 静默模式：抓取过程中的逐页落盘不弹提示，避免刷屏；
+     *                         只有整轮结束的最终一次保存才弹"已保存 N 篇"。
+     */
+    async function saveArticleList(fakeid, done, silent) {
+        try {
+            const { ok, data } = await postJSON(`/api/articles/cached-list/${encodeURIComponent(fakeid)}`, {
+                articles: allArticles,
+                done: !!done,
+                nickname: currentAccountName
+            });
+            if (ok && data.success && !silent) {
+                showToast(`已保存「${currentAccountName}」${data.count} 篇文章到本地`, "success");
+            }
+        } catch (err) { /* 保存失败不影响浏览，下次加载会重新保存 */ }
+    }
+
+    /* ================= 渲染 ================= */
+
+    function refreshCountBadge() {
+        const badge = document.getElementById("count-badge");
+        if (!badge) return;
+        if (isLoadingAll) {
+            badge.innerHTML = `已加载 <b style="color:var(--archive-text);">${allArticles.length}</b> 篇（加载中…）`;
+        } else {
+            badge.innerHTML = `历史文章：<b style="color:var(--archive-text);">${allArticles.length}</b> 篇`;
+        }
+    }
+
+    /**
+     * 更新「本次来源」徽章：把后端返回的 channel 翻译成人话
+     *   client = 微信客户端直连（真正从微信客户端抓到了列表）
+     *   weread = 微信读书通道（扫码登录后抓取）
+     *   native = 直接命中本地归档文件，本次没有联网
+     *   import = 来自导入的数据包
+     */
+    function updateActualChannelPill(channel) {
+        const el = document.getElementById("actual-channel-pill");
+        if (!el) return;
+        const map = {
+            client: { text: "本次来源：微信客户端直连", color: "#2563eb" },
+            weread: { text: "本次来源：微信读书", color: "#10b981" },
+            native: { text: "本次来源：本地归档（未联网）", color: "#6b7280" },
+            import: { text: "本次来源：导入数据包", color: "#8b5cf6" },
+        };
+        const info = map[channel] || { text: "本次来源：未知", color: "#6b7280" };
+        el.textContent = info.text;
+        el.style.color = info.color;
+        // 有真实来源才显示，避免出现「待加载」这类占位文案
+        el.style.display = "";
+    }
+
+    /**
+     * 加载状态条：明确告知用户"文章是否已经加载完成"
+     * state: loading=加载中 / done=已加载完成（口径随通道而变） / interrupted=中断可续拉
+     */
+    function setLoadStatus(state) {
+        const el = document.getElementById("load-status");
+        if (!el) return;
+        if (state === "loading") {
+            el.textContent = "[BUSY] 正在自动翻页加载全部文章…";
+            el.style.color = "var(--archive-warning, #f59e0b)";
+        } else if (state === "done") {
+            // 按实际通道给出对应完成提示，避免把微信读书的结果误标成直连通道
+            const doneMap = {
+                client: "已加载全部历史文章（微信客户端直连）",
+                weread: "已加载全部历史文章（微信读书通道）",
+                native: "已加载全部历史文章（本地归档）",
+                import: "已加载全部历史文章（导入数据包）",
+            };
+            el.textContent = "[OK] " + (doneMap[lastChannel] || "已加载全部历史文章");
+            el.style.color = "var(--archive-success, #10b981)";
+        } else if (state === "interrupted") {
+            el.textContent = `[ALERT] 加载中断（已获取 ${allArticles.length} 篇），点「继续加载」从断点续拉`;
+            el.style.color = "var(--archive-danger, #ef4444)";
+        } else if (state === "rate_limit") {
+            // 【精准提示·2026-10-21】限流专用口径：说清"是什么原因 + 该等多久 + 还能做什么"，
+            // 不再用模糊的"稍后重试"，避免用户倒计时到点就连点、越点越糟。
+            if (allArticles.length) {
+                el.textContent = `[ALERT] 服务端限流中断（已获取 ${allArticles.length} 篇）；请静默 30~60 分钟后再点「继续加载」`;
+            } else {
+                el.textContent = "[ALERT] 微信读书服务端频率限流；请静默 30~60 分钟，或点「切换账号」扫码换一个微信号";
+            }
+            el.style.color = "var(--archive-danger, #ef4444)";
+        } else {
+            el.textContent = "";
+        }
+    }
+
+    function renderNeedsCaptureCard(msg) {
+        const listEl = document.getElementById("article-list");
+        if (!listEl) return;
+        const targetTitle = currentAccountName ? `「${escapeHtml(currentAccountName)}」` : "当前公众号";
+        listEl.innerHTML = `
+            <div class="archive-empty" style="padding:36px 20px;text-align:center;">
+                <div style="display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:2px;background:var(--archive-bg);border:1px solid var(--archive-border-strong);margin-bottom:14px;color:var(--archive-text);">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+                </div>
+                <h3 style="margin:0 0 10px;font-size:16px;color:var(--archive-text);">【MMTLS 原生协议直连】尚未完成 ${targetTitle} 本地历史归档</h3>
+                <p style="max-width:620px;margin:0 auto 16px;font-size:13px;line-height:1.8;color:var(--archive-text-secondary);">
+                    本通道采用<b>微信底层原生协议直连</b>，彻底脱离微信读书，<b style="color:var(--archive-text);">零频控冷却、不借用微信读书会话、绝无 429 报错</b>！<br>
+                    若您已在电脑微信中点开了该公众号主页，点击<b>「立即同步推文」</b>即可开始全量采集；或点击<b>「直连向导」</b>查看 3 步操作说明。
+                </p>
+                <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:14px;">
+                    <button id="card-try-sync-btn" class="archive-btn archive-btn-primary" style="font-weight:700;">立即同步推文</button>
+                    <button id="card-launch-guide-btn" class="archive-btn archive-btn-secondary">查看直连向导 (3 步指引)</button>
+                    <button id="card-import-btn" class="archive-btn archive-btn-secondary">导入数据包</button>
+                </div>
+            </div>`;
+        const syncBtn = document.getElementById("card-try-sync-btn");
+        if (syncBtn) {
+            syncBtn.addEventListener("click", function () {
+                loadAllArticles(true);
+            });
+        }
+        const guideBtn = document.getElementById("card-launch-guide-btn");
+        if (guideBtn) {
+            guideBtn.addEventListener("click", function () {
+                openMmtlsGuideModal(currentFakeId, currentAccountName);
+            });
+        }
+        const iBtn = document.getElementById("card-import-btn");
+        if (iBtn) {
+            iBtn.addEventListener("click", function () {
+                openImportModal(currentFakeId, currentAccountName);
+            });
+        }
+    }
+
+    function setListPlaceholder(text) {
+        if (!text) return;
+        if (allArticles.length === 0) {
+            document.getElementById("article-list").innerHTML =
+                `<div class="archive-empty" style="padding:24px 0;"><p>${escapeHtml(text)}</p></div>`;
+        }
+    }
+
+    /**
+     * 「微信读书服务端限流」常驻提示卡片
+     * 【精准提示·2026-10-21】用户明确要求：提示必须准确、精准，让用户一眼知道"该怎么做"。
+     * 因此这里不是弹一个转瞬即逝的 toast，而是把完整说明 + 两个可直接点击的出路常驻在列表区：
+     *   1) 切换账号：扫码登录另一个微信号，绕开当前被限流的账号；
+     *   2) 稍后重试：完全静默一段时间后再同步（明确告知服务端窗口远长于本地冷却计时）。
+     * 说明：本函数由 loadAllArticles 在识别到限流错误且列表为空时调用。
+     */
+    function renderRateLimitCard(msg) {
+        const listEl = document.getElementById("article-list");
+        if (!listEl) return;
+        listEl.innerHTML = `
+            <div class="archive-empty" style="padding:30px 20px;text-align:center;">
+                <div style="display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:2px;background:var(--archive-bg);border:1px solid var(--archive-border-strong);margin-bottom:14px;color:var(--archive-warning,#f59e0b);">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                </div>
+                <h3 style="margin:0 0 10px;font-size:16px;color:var(--archive-warning,#f59e0b);">微信读书服务端触发频率限流</h3>
+                <p style="max-width:600px;margin:0 auto 8px;font-size:13px;line-height:1.9;color:var(--archive-text-secondary);">${escapeHtml(msg)}</p>
+                <p style="max-width:600px;margin:0 auto 18px;font-size:12px;line-height:1.8;color:var(--archive-text-secondary);">
+                    说明：账号本身是有效的，这是微信读书按请求频次计数的服务端限流；本地倒计时只是保护性节流，<b style="color:var(--archive-text);">不代表服务端已经解除限流</b>，服务端窗口通常更长。
+                </p>
+                <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+                    <button id="rate-limit-switch-account-btn" class="archive-btn archive-btn-primary" style="font-weight:700;">切换账号（扫码登录另一个微信号）</button>
+                    <button id="rate-limit-retry-btn" class="archive-btn archive-btn-secondary">我已静默等待，重新同步</button>
+                </div>
+            </div>`;
+        // 出路一：切换账号 —— 直接打开微信读书扫码登录弹窗，用另一个微信号扫码入库
+        const switchBtn = document.getElementById("rate-limit-switch-account-btn");
+        if (switchBtn) {
+            switchBtn.addEventListener("click", function () { openWereadLoginModal(); });
+        }
+        // 出路二：用户确认已静默等待后重新同步（不强制清空已有部分数据）
+        const retryBtn = document.getElementById("rate-limit-retry-btn");
+        if (retryBtn) {
+            retryBtn.addEventListener("click", function () { loadAllArticles(false); });
+        }
+    }
+
+    function setLoadButtonState(busy, text) {
+        const btn = document.getElementById("load-all-btn");
+        if (!btn) return;
+        btn.disabled = busy || !currentFakeId;
+        btn.className = "archive-btn archive-btn-primary";
+        btn.style.fontWeight = "700";
+        btn.textContent = busy
+            ? (text || "归档同步中…")
+            : (allArticles.length ? "刷新 / 同步推文" : "同步最新推文");
+    }
+
+    // 切换账号后同步按钮可用态
+    function syncLoadButtonState() {
+        setLoadButtonState(false);
+    }
+
+    function filteredArticles() {
+        const kw = (document.getElementById("article-keyword")?.value || "").trim().toLowerCase();
+        let list = allArticles;
+        if (kw) {
+            list = allArticles.filter(function (a) {
+                return (a.title || "").toLowerCase().includes(kw);
+            });
+        }
+        const sortVal = document.getElementById("sort-order-select")?.value || (sortOldestFirst ? "oldest" : "newest");
+        if (sortVal === "oldest") {
+            list = list.slice().reverse();
+        } else if (sortVal === "reads") {
+            list = list.slice().sort(function (a, b) { return (b.read_num || 0) - (a.read_num || 0); });
+        } else if (sortVal === "likes") {
+            list = list.slice().sort(function (a, b) { return (b.like_num || 0) - (a.like_num || 0); });
+        }
+        return list;
+    }
+
+    /**
+     * 渲染文章表格
+     * @param appendOnly true 时只追加"尚未渲染过"的行（全量加载时避免整表重建）
+     */
+    function renderTable(appendOnly) {
+        const listEl = document.getElementById("article-list");
+        const kw = (document.getElementById("article-keyword")?.value || "").trim();
+        const sortVal = document.getElementById("sort-order-select")?.value || "newest";
+        // 非默认从新到旧、或有搜索词时必须全量重渲染
+        if (!appendOnly || kw || sortVal !== "newest") {
+            const list = (kw || sortVal !== "newest") ? filteredArticles() : allArticles;
+            if (!list.length) {
+                listEl.innerHTML = kw
+                    ? `<div class="archive-empty" style="padding:24px 0;"><p>没有匹配「${escapeHtml(kw)}」的文章</p></div>`
+                    : `<div class="archive-empty" style="padding:24px 0;"><p>暂无文章</p></div>`;
+                return;
+            }
+            listEl.innerHTML = buildTableHTML(list);
+            bindRowEvents(listEl);
+            updateExportButton();
+            return;
+        }
+
+        // 增量模式：只把新增的行接在表格后面
+        const renderedCount = listEl.querySelectorAll("tr[data-idx]").length;
+        if (allArticles.length === renderedCount) return;
+        const newRows = allArticles.slice(renderedCount);
+        const tbody = listEl.querySelector("tbody");
+        // 兜底：列表区当前可能不是表格（加载占位符 / 直连引导卡片等替换过 innerHTML），
+        // 此时 tbody 为 null，增量追加会抛 TypeError，退回全量重建保证渲染成功
+        if (!tbody) {
+            renderTable(false);
+            return;
+        }
+        // 修复：不能把 <tr> 赋给 <div>.innerHTML，浏览器 HTML5 解析器遇到非 table 上下文会强行剔除 <tr><td> 标签导致排版错乱。
+        // 改用 insertAdjacentHTML("beforeend", ...) 在 <tbody> 原生上下文中无损解析追加！
+        tbody.insertAdjacentHTML("beforeend", buildRowsHTML(newRows, renderedCount));
+        bindRowEvents(listEl);
+    }
+
+    function buildTableHTML(list) {
+        // 表格包在固定高度容器里：几千篇文章时页面不会无限拉长，框内上下滚动，表头吸顶
+        return `
+            <div class="article-scroll-wrap">
+            <table class="article-table">
+                <thead><tr>
+                    <th style="width:34px;"><input type="checkbox" class="checkbox-lg" id="head-check-all" title="全选/取消"></th>
+                    <th style="width:52px;">序号</th>
+                    <th>文章标题</th>
+                    <th style="width:105px;">发布时间</th>
+                    <th style="width:115px;">互动数据</th>
+                    <th style="width:230px;">操作</th>
+                </tr></thead>
+                <tbody>${buildRowsHTML(list, 0)}</tbody>
+            </table>
+            </div>`;
+    }
+
+    function buildRowsHTML(list, startIndex) {
+        return list.map(function (a, i) {
+            const idx = startIndex + i;
+            const link = a.link || "";
+            const isDl = downloadedLinks.has(normalizeLink(link));
+            const checked = selectedLinks.has(normalizeLink(link)) ? " checked" : "";
+            let statsHtml = '<span style="color:var(--archive-text-secondary);font-size:12px;">-</span>';
+            if (a.read_num || a.like_num || a.looking_num) {
+                const rStr = a.read_num >= 10000 ? (a.read_num / 10000).toFixed(1) + 'w' : (a.read_num || 0);
+                const lStr = a.like_num >= 10000 ? (a.like_num / 10000).toFixed(1) + 'w' : (a.like_num || 0);
+                statsHtml = `<span style="font-size:11.5px;color:var(--archive-text-secondary);display:inline-flex;gap:8px;align-items:center;">
+                    <span title="阅读量" style="font-weight:600;color:var(--archive-text);display:inline-flex;align-items:center;gap:3px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>${rStr}</span>
+                    ${a.like_num ? `<span title="点赞数" style="color:#ef4444;font-weight:600;display:inline-flex;align-items:center;gap:3px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>${lStr}</span>` : ''}
+                </span>`;
+            }
+            return `
+                <tr data-idx="${idx}" data-link="${escapeHtml(link)}">
+                    <td><input type="checkbox" class="checkbox-lg row-check"${checked}></td>
+                    <td>${idx + 1}</td>
+                    <td class="t-title">
+                        <a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(a.title)}">${escapeHtml(a.title || "无标题")}</a>${isDl ? '<span class="dl-badge">已下载</span>' : ''}
+                    </td>
+                    <td class="t-date">${escapeHtml(formatTime(a.update_time))}</td>
+                    <td class="t-date">${statsHtml}</td>
+                    <td class="t-actions">
+                        <button class="archive-btn archive-btn-secondary one-dl" data-fmt="md">MD</button>
+                        <button class="archive-btn archive-btn-secondary one-dl" data-fmt="docx">Word</button>
+                        <button class="archive-btn archive-btn-secondary one-dl" data-fmt="html">HTML</button>
+                        <button class="archive-btn archive-btn-secondary one-dl" data-fmt="pdf">PDF</button>
+                        <a class="archive-btn archive-btn-secondary" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">原文</a>
+                    </td>
+                </tr>`;
+        }).join("");
+    }
+
+    /**
+     * 表格行事件委托：勾选、单篇下载、表头全选
+     */
+    function bindRowEvents(scope) {
+        // 勾选框（委托到表格容器，增量追加的行也能响应）
+        scope.onchange = function (e) {
+            if (e.target.classList && e.target.classList.contains("row-check")) {
+                const tr = e.target.closest("tr");
+                const link = normalizeLink(tr?.dataset.link);
+                if (e.target.checked) selectedLinks.add(link);
+                else selectedLinks.delete(link);
+                updateExportButton();
+            } else if (e.target.id === "head-check-all") {
+                const checkAll = e.target.checked;
+                scope.querySelectorAll("tr[data-link]").forEach(function (tr) {
+                    const cb = tr.querySelector(".row-check");
+                    if (!cb) return;
+                    cb.checked = checkAll;
+                    const link = normalizeLink(tr.dataset.link);
+                    if (checkAll) selectedLinks.add(link);
+                    else selectedLinks.delete(link);
+                });
+                updateExportButton();
+            }
+        };
+
+        // 单篇多格式下载（委托点击）：按 link 查文章，排序/过滤都不会取错行
+        scope.onclick = function (e) {
+            const btn = e.target.closest(".one-dl");
+            if (!btn) return;
+            const tr = btn.closest("tr");
+            const link = normalizeLink(tr?.dataset.link);
+            const article = allArticles.find(function (a) { return normalizeLink(a.link) === link; });
+            if (!article) return;
+            downloadOne(article, btn.dataset.fmt, btn);
+        };
+    }
+
+    /* ================= 下载与导出 ================= */
+
+    /**
+     * 单篇下载：走同步接口 /download-one，命中本地缓存时秒回
+     */
+    let singleDownloading = false; // 同一时间只允许一个单篇下载，避免与批量导出写同目录冲突
+
+    async function downloadOne(article, format, btn) {
+        if (window.License && !window.License.isActivated()) {
+            window.License.openModal(() => downloadOne(article, format, btn));
+            return;
+        }
+        if (singleDownloading) { showToast("正在下载另一篇，请稍候", "info"); return; }
+        // 批量导出进行中时不允许单篇下载：两者可能写同一个文章目录，产生文件冲突
+        if (exportTimer) { showToast("批量导出进行中，请等导出完成后再单篇下载", "warning"); return; }
+
+        const oldText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "…";
+        singleDownloading = true;
+
+        try {
+            const { ok, data } = await postJSON("/api/articles/download-one", {
+                url: article.link,
+                title: article.title || "article",
+                review_id: article.id || article.aid || "",
+                format: format,
+                account_name: currentAccountName,
+                // 单篇下载同样遵循当前配图模式选择
+                image_mode: document.getElementById("image-mode").value
+            });
+
+            if (!ok) {
+                showToast(data.error || "下载失败", "error");
+                return;
+            }
+
+            // 用隐藏 <a download> 触发浏览器下载（同源文件，download 属性生效）
+            triggerBrowserDownload(data.download_url, data.title);
+            showToast((data.cached ? "缓存命中，" : "") + `「${data.title}」${format.toUpperCase()} 下载已开始`, "success");
+
+            // 标记"已下载"徽章
+            downloadedLinks.add(normalizeLink(article.link));
+            const tr = btn.closest("tr");
+            const titleCell = tr?.querySelector(".t-title");
+            if (titleCell && !titleCell.querySelector(".dl-badge")) {
+                const badge = document.createElement("span");
+                badge.className = "dl-badge";
+                badge.textContent = "已下载";
+                titleCell.appendChild(badge);
+            }
+        } catch (err) {
+            showToast("下载异常：" + (err.message || err), "error");
+        } finally {
+            singleDownloading = false;
+            btn.disabled = false;
+            btn.textContent = oldText;
+        }
+    }
+
+    function triggerBrowserDownload(url, filename) {
+        const a = document.createElement("a");
+        a.href = url;
+        if (filename) a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    }
+
+    /**
+     * 批量导出选中的文章（按 chips 选定的格式）
+     */
+    async function exportSelected() {
+        if (window.License && !window.License.isActivated()) {
+            window.License.openModal(() => exportSelected());
+            return;
+        }
+        if (!selectedLinks.size) { showToast("请先勾选要导出的文章", "warning"); return; }
+
+        const formats = getSelectedFormats();
+        if (!formats.length) { showToast("请至少选择一种导出格式", "warning"); return; }
+
+        const linkSet = new Set(selectedLinks);
+        const articles = allArticles.filter(function (a) { return linkSet.has(normalizeLink(a.link)); });
+        if (!articles.length) { showToast("选中文章数据异常，请重新勾选", "error"); return; }
+
+        const { ok, data } = await postJSON("/api/articles/download", {
+            articles: articles, // 传完整对象，保留 id/aid/link/title（review_id 就在里面）
+            account_name: currentAccountName,
+            formats: formats,
+            // 配图模式三档：thumbnail（缩略图）/ original（原图）/ none（无图）
+            image_mode: document.getElementById("image-mode").value
+        });
+
+        if (!ok || !data.task_id) {
+            showToast(data.error || "启动导出失败", "error");
+            return;
+        }
+
+        showToast(`已开始导出 ${articles.length} 篇文章`, "success");
+        startExportPolling(data.task_id);
+    }
+
+    function getSelectedFormats() {
+        return [...document.querySelectorAll("#format-chips .fmt-chip.active")].map(function (el) {
+            return el.dataset.fmt;
+        });
+    }
+
+    function updateExportButton() {
+        const btn = document.getElementById("export-selected-btn");
+        if (btn) {
+            if (selectedLinks.size > 0) {
+                btn.textContent = `批量导出 (${selectedLinks.size})`;
+                btn.disabled = false;
+            } else {
+                btn.textContent = "批量导出";
+                btn.disabled = true;
+            }
+        }
+
+        const linksBtn = document.getElementById("export-links-btn");
+        if (linksBtn) {
+            linksBtn.textContent = selectedLinks.size > 0 ? `导出链接 (${selectedLinks.size})` : "导出链接";
+        }
+
+        const titleLinksBtn = document.getElementById("export-title-links-btn");
+        if (titleLinksBtn) {
+            titleLinksBtn.textContent = selectedLinks.size > 0 ? `导出标题+链接 (${selectedLinks.size})` : "导出标题+链接";
+        }
+    }
+
+    /**
+     * 导出链接 / 导出标题+链接 弹窗
+     * @param {boolean} onlyLinks - true: 仅导出文章URL; false: 导出标题与URL
+     */
+    function openExportLinksModal(onlyLinks) {
+        if (window.License && !window.License.isActivated()) {
+            window.License.openModal(() => openExportLinksModal(onlyLinks));
+            return;
+        }
+
+        let articles = [];
+        if (selectedLinks.size > 0) {
+            const linkSet = new Set(selectedLinks);
+            articles = allArticles.filter(function (a) { return linkSet.has(normalizeLink(a.link)); });
+        } else {
+            const list = filteredArticles();
+            articles = (list && list.length > 0) ? list : allArticles;
+        }
+
+        if (!articles || !articles.length) {
+            showToast("当前暂无文章可导出", "warning");
+            return;
+        }
+
+        const titleText = onlyLinks
+            ? `🔗 导出文章链接 (共 ${articles.length} 篇)`
+            : `📋 导出标题+链接 (共 ${articles.length} 篇)`;
+
+        let exportText = "";
+        if (onlyLinks) {
+            exportText = articles.map(function (a) {
+                return (a.link || "").trim();
+            }).filter(Boolean).join("\n");
+        } else {
+            exportText = articles.map(function (a, idx) {
+                const title = (a.title || "无标题").trim();
+                const link = (a.link || "").trim();
+                return `${idx + 1}. ${title}\n${link}`;
+            }).join("\n\n");
+        }
+
+        const safeAccount = (currentAccountName || "微信公众号").replace(/[\/\\:*?"<>|]/g, "_");
+        const fileName = onlyLinks
+            ? `${safeAccount}_文章链接_${articles.length}篇.txt`
+            : `${safeAccount}_标题与链接_${articles.length}篇.txt`;
+
+        const copySuccessMsg = onlyLinks
+            ? `已成功复制 ${articles.length} 条文章链接到剪贴板！`
+            : `已成功复制 ${articles.length} 篇标题与链接到剪贴板！`;
+
+        Modal.open({
+            title: titleText,
+            content: `
+                <div style="padding:4px 0;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:13px;color:#515154;">
+                        <span>${selectedLinks.size > 0 ? `已选 <b>${articles.length}</b> 篇文章` : `已收录当前视图全部 <b>${articles.length}</b> 篇文章`}</span>
+                        <span style="font-size:12px;color:#86868b;">可直接全选复制，或点击下方按钮保存</span>
+                    </div>
+                    <textarea id="export-links-textarea" readonly style="width:100%;height:300px;font-family:Consolas, Monaco, monospace, sans-serif;font-size:12px;line-height:1.6;padding:10px 12px;background:#f9fafb;border:1px solid #d1d5db;border-radius:4px;box-sizing:border-box;resize:vertical;color:#1d1d1f;white-space:pre;word-break:break-all;"></textarea>
+                </div>
+            `,
+            footer: `
+                <button class="archive-btn archive-btn-primary archive-btn-sm" id="btn-copy-links-content">📋 复制全部到剪贴板</button>
+                <button class="archive-btn archive-btn-secondary archive-btn-sm" id="btn-download-links-txt">💾 下载 TXT 文本</button>
+                <button class="archive-btn archive-btn-secondary archive-btn-sm" onclick="Modal.close()">关闭</button>
+            `,
+            onOpen: function () {
+                const textarea = document.getElementById("export-links-textarea");
+                if (textarea) {
+                    textarea.value = exportText;
+                    textarea.focus();
+                    textarea.select();
+                }
+
+                const copyBtn = document.getElementById("btn-copy-links-content");
+                if (copyBtn) {
+                    copyBtn.addEventListener("click", function () {
+                        copyTextContent(exportText, copySuccessMsg);
+                    });
+                }
+
+                const dlBtn = document.getElementById("btn-download-links-txt");
+                if (dlBtn) {
+                    dlBtn.addEventListener("click", function () {
+                        try {
+                            const blob = new Blob([exportText], { type: "text/plain;charset=utf-8" });
+                            const blobUrl = URL.createObjectURL(blob);
+                            triggerBrowserDownload(blobUrl, fileName);
+                            showToast(`「${fileName}」已开始下载`, "success");
+                            setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 10000);
+                        } catch (err) {
+                            showToast("下载文件失败：" + (err.message || err), "error");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    function copyTextContent(text, successMsg) {
+        const done = function () {
+            showToast(successMsg, "success");
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () {
+                fallbackCopyText(text, done);
+            });
+        } else {
+            fallbackCopyText(text, done);
+        }
+    }
+
+    function fallbackCopyText(text, done) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            document.execCommand("copy");
+            done();
+        } catch (e) {
+            showToast("自动复制受限，请在文本框内按 Ctrl+A 全选复制", "warning");
+        }
+        ta.remove();
+    }
+
+    /**
+     * 统一设置当前表格视图所有行的勾选状态（全选/取消共用）
+     */
+    function setAllRowsChecked(checked) {
+        document.querySelectorAll("#article-list tr[data-link]").forEach(function (tr) {
+            const cb = tr.querySelector(".row-check");
+            if (!cb) return;
+            cb.checked = checked;
+            const link = normalizeLink(tr.dataset.link);
+            if (checked) selectedLinks.add(link);
+            else selectedLinks.delete(link);
+        });
+        const head = document.getElementById("head-check-all");
+        if (head) head.checked = checked;
+        updateExportButton();
+    }
+
+    /**
+     * 渲染合集文件下载链接（后端把本次成功下载的文章合并成了一份合集）
+     * @param {Object|null} collectionFiles 形如 {md: "账号/xx_合集_xx.md", html: "..."} 的相对路径表
+     */
+    function renderCollectionLinks(collectionFiles) {
+        const wrap = document.getElementById("collection-links");
+        const grid = document.getElementById("collection-links-grid");
+        if (!wrap || !grid) return;
+        const files = collectionFiles || {};
+        const entries = Object.entries(files);
+        if (!entries.length) { wrap.style.display = "none"; grid.innerHTML = ""; return; }
+
+        const FMT_LABELS = { md: "Markdown", html: "HTML", txt: "纯文本", docx: "Word", pdf: "PDF", xlsx: "Excel 清单" };
+        grid.innerHTML = entries.map(([fmtKey, relPath]) => {
+            const base = fmtKey.replace(/_vol\d+$/, "");
+            const label = (FMT_LABELS[base] || base.toUpperCase()) + (/_vol\d+$/.test(fmtKey) ? " 卷" + fmtKey.split("_vol")[1] : "");
+            // inline=1：让后端把 ../images/xxx 内嵌成 base64 再回传。
+            // 合集文档的图片放在共享 images/ 目录里，单文件下载不会带上目录，
+            // 不内嵌的话用户打开就是满屏裂图（本轮「图片都没有了」的直接原因之一）。
+            // 对 xlsx/pdf/docx 等非文本格式，后端会自动跳过内嵌，无副作用。
+            const url = `/api/articles/serve-file/${relPath.split("/").map(encodeURIComponent).join("/")}?inline=1`;
+            return `<a class="archive-btn archive-btn-primary archive-btn-sm" href="${url}" download>⬇ 下载 ${label} 合集</a>`;
+        }).join("");
+        wrap.style.display = "block";
+    }
+
+    /**
+     * 渲染"整包 ZIP"下载区：分篇独立文章（按格式各一个）+ 整个合集文件夹。
+     * 浏览器不能直接下载一个目录，因此后端 /api/articles/download-zip 会先把目录压成 ZIP
+     * 再以附件回传；这里只负责按后端记录的清单（bundle.sub_dirs）渲染按钮。
+     * @param {Object|null} bundle 形如 {folder: "账号/【X】文章合集_日期", name, sub_dirs:[{path,label}]}
+     */
+    function renderBundleLinks(bundle) {
+        const wrap = document.getElementById("bundle-links");
+        const singleGrid = document.getElementById("bundle-single-grid");
+        const folderGrid = document.getElementById("bundle-folder-grid");
+        if (!wrap || !singleGrid || !folderGrid) return;
+
+        const subs = (bundle && bundle.sub_dirs) || [];
+        // 没有可打包内容就整块隐藏，避免出现点了报错的死按钮
+        if (!bundle || !bundle.folder || !subs.length) {
+            wrap.style.display = "none";
+            singleGrid.innerHTML = "";
+            folderGrid.innerHTML = "";
+            return;
+        }
+
+        const acc = encodeURIComponent(currentAccountName || "");
+        // ── 分篇 ZIP：每个真实存在的「单篇独立文章_X」目录一个按钮 ──
+        singleGrid.innerHTML = subs.map(function (s) {
+            const url = `/api/articles/download-zip?account=${acc}&sub=${encodeURIComponent(s.path)}`;
+            return `<a class="archive-btn archive-btn-secondary archive-btn-sm" href="${url}" download>⬇ ${escapeHtml(s.label)} 分篇 ZIP</a>`;
+        }).join("");
+
+        // ── 合集 ZIP：整个导出文件夹（含 images / 合并总文档 / 目录清单 / xlsx 表）──
+        folderGrid.innerHTML =
+            `<a class="archive-btn archive-btn-primary archive-btn-sm" href="/api/articles/download-zip?account=${acc}" download>⬇ 整个合集文件夹 ZIP</a>`;
+
+        wrap.style.display = "block";
+    }
+
+    /* ── 导出进度面板的富信息渲染（步骤条 / 篇目看板 / 日志终端）── */
+
+    // 五个阶段：与后端真实流程一一对应（准备 → 逐篇下载 → 校验 → 排版 → 打包）
+    const EXPORT_STEPS = ["准备任务", "逐篇下载", "完整性校验", "多格式排版", "合集打包"];
+
+    /**
+     * 渲染五步阶段条
+     * @param {number} activeIdx 当前进行到第几步（0-4）；传 5 表示全部完成
+     */
+    function renderExportSteps(activeIdx) {
+        const box = document.getElementById("task-steps");
+        if (!box) return;
+        box.innerHTML = EXPORT_STEPS.map(function (label, i) {
+            // i < activeIdx → 已完成（绿点）；i === activeIdx → 进行中（蓝点高亮）
+            const cls = i < activeIdx ? "done" : (i === activeIdx ? "active" : "");
+            const arrow = i > 0 ? '<span class="step-arrow">→</span>' : "";
+            return `${arrow}<span class="export-step ${cls}">`
+                 + `<span class="step-dot"></span><span>${i + 1}. ${label}</span></span>`;
+        }).join("");
+    }
+
+    /**
+     * 渲染篇目进度看板：已处理的每篇一个小胶囊（成功绿 / 失败红），未处理的灰色占位
+     * @param {number} total   本次导出总篇数
+     * @param {Array}  results 后端返回的逐篇结果 [{title, success, error}]
+     */
+    function renderExportBoard(total, results) {
+        const box = document.getElementById("task-board");
+        const cnt = document.getElementById("task-board-count");
+        if (!box) return;
+        const list = results || [];
+        if (cnt) cnt.textContent = `已处理 ${list.length}/${total} 篇`;
+
+        // 已完成的只展示最近 80 条，避免几百篇时 DOM 过大卡顿
+        const chips = list.slice(-80).map(function (r) {
+            const cls = r.success ? "ok" : "fail";
+            const mark = r.success ? "[OK]" : "[FAIL]";
+            const tip = escapeHtml(r.error || r.title || "");
+            return `<span class="export-board-chip ${cls}" title="${tip}">${mark} ${escapeHtml(r.title || "")}</span>`;
+        });
+
+        // 未处理的用灰色占位胶囊补齐；数量太多时只画 40 个，其余折叠成一行文字
+        const pending = Math.max(0, total - list.length);
+        const showPending = Math.min(pending, 40);
+        for (let i = 0; i < showPending; i++) chips.push('<span class="export-board-chip">• 待处理</span>');
+        if (pending > showPending) {
+            chips.push(`<span class="export-board-chip">… 另有 ${pending - showPending} 篇待处理</span>`);
+        }
+        box.innerHTML = chips.join("");
+    }
+
+    /** 追加一行日志并滚动到底部（cls: "" 普通 / "ok" 成功 / "err" 失败 / "sys" 系统） */
+    function pushExportLog(text, cls) {
+        const d = new Date();
+        const hh = String(d.getHours()).padStart(2, "0");
+        const mm = String(d.getMinutes()).padStart(2, "0");
+        const ss = String(d.getSeconds()).padStart(2, "0");
+        exportLogs.push({ cls: cls || "", text: `[${hh}:${mm}:${ss}] ${text}` });
+        if (exportLogs.length > 300) exportLogs.splice(0, exportLogs.length - 300); // 上限，防长时间运行内存膨胀
+        renderExportLog();
+    }
+
+    /** 把日志数组渲染进终端框，并自动滚到最新一行 */
+    function renderExportLog() {
+        const box = document.getElementById("task-log");
+        if (!box) return;
+        box.innerHTML = exportLogs.map(function (l) {
+            return `<div class="log-line ${l.cls}">${escapeHtml(l.text)}</div>`;
+        }).join("");
+        box.scrollTop = box.scrollHeight; // 自动向下滚动
+    }
+
+    /**
+     * 轮询导出任务进度：驱动步骤条 / 百分比 / 篇目看板 / 实时日志；完成后提供合集下载与打开文件夹
+     */
+    function startExportPolling(taskId) {
+        currentTaskId = taskId;
+
+        const card = document.getElementById("export-task-card");
+        const statusEl = document.getElementById("task-status-text");
+        const percentEl = document.getElementById("task-percent");
+        const currentEl = document.getElementById("task-current");
+        const barEl = document.getElementById("task-bar");
+        const spinnerEl = document.getElementById("task-spinner");
+        const timerEl = document.getElementById("task-timer");
+        const doneActions = document.getElementById("task-done-actions");
+        const cancelBtn = document.getElementById("cancel-task-btn");
+
+        // 重置为"进行中"外观：右下角悬浮面板重新弹出，各区块回到初始状态
+        card.style.display = "block";
+        card.scrollTop = 0;
+        doneActions.style.display = "none";
+        barEl.style.width = "0%";
+        barEl.classList.add("animating");   // 进度条流动高光：进行中
+        spinnerEl.classList.remove("done");
+        statusEl.textContent = "正在导出";
+        currentEl.textContent = "正在准备导出…";
+        percentEl.textContent = "0%";
+        cancelBtn.textContent = "终止任务";
+        timerEl.textContent = "00:00";
+
+        exportLogs = []; exportLogCurrent = ""; exportLogResults = 0;
+        renderExportSteps(0);
+        renderExportBoard(0, []);
+        pushExportLog("导出任务已启动，等待后端响应…", "sys");
+
+        const startTs = Date.now();  // 记录开始时间：用计时徽章证明"还在跑，没卡死"
+        const updateTimer = function () {
+            const sec = Math.floor((Date.now() - startTs) / 1000);
+            const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+            const ss = String(sec % 60).padStart(2, "0");
+            timerEl.textContent = `${mm}:${ss}`;
+        };
+        updateTimer();
+
+        if (exportTimer) clearInterval(exportTimer);
+
+        exportTimer = setInterval(async function () {
+            // 每轮先刷新计时：即使接口偶有抖动，秒数在走也能证明没卡死
+            updateTimer();
+            try {
+                const { ok, data } = await fetchJSON(`/api/articles/download-status/${taskId}`);
+                if (!ok || !data || data.error) { // 任务不存在等异常：停止轮询并收起面板
+                    clearInterval(exportTimer); exportTimer = null;
+                    card.style.display = "none";
+                    return;
+                }
+                const t = data.task || data;
+                const total = t.total || 0;
+                const done = t.completed || 0;
+                const failed = t.failed || 0;
+                const results = t.results || [];
+                const processed = done + failed;
+                const cur = t.current || "";
+
+                // ── 百分比：下载完但还在生成合集时停 99%，真正结束才 100% ──
+                let pct = total ? Math.round(processed / total * 100) : 0;
+                if (t.status === "running" && total > 0 && processed >= total) pct = 99;
+                if (["completed", "cancelled", "failed"].includes(t.status)) pct = 100;
+                percentEl.textContent = pct + "%";
+                barEl.style.width = pct + "%";
+
+                if (cur) currentEl.textContent = cur;
+
+                // ── 步骤条推进：按后端真实阶段换算 ──
+                let stepIdx = 0;
+                if (processed > 0) stepIdx = 1;          // 已有篇目下完 → 逐篇下载中
+                if (total > 0 && processed >= total) stepIdx = 2;  // 全部下完 → 完整性校验
+                if (cur.indexOf("合集") >= 0) stepIdx = 3;         // 正在生成合集 → 多格式排版
+                if (t.status === "completed") stepIdx = 5;         // 全部完成 → 五步全绿
+                renderExportSteps(stepIdx);
+
+                // ── 看板 + 日志：results 增量写日志，避免每轮重复刷屏 ──
+                renderExportBoard(total, results);
+                if (results.length > exportLogResults) {
+                    for (let i = exportLogResults; i < results.length; i++) {
+                        const r = results[i];
+                        pushExportLog(
+                            r.success ? `[OK] 完成：${r.title}` : `[FAIL] 失败：${r.title}（${r.error || "未知错误"}）`,
+                            r.success ? "ok" : "err"
+                        );
+                    }
+                    exportLogResults = results.length;
+                }
+                if (cur && cur !== exportLogCurrent) {
+                    pushExportLog(cur, "sys");
+                    exportLogCurrent = cur;
+                }
+
+                if (["completed", "cancelled", "failed"].includes(t.status)) {
+                    clearInterval(exportTimer); exportTimer = null;
+                    barEl.classList.remove("animating"); // 停止流动高光
+                    percentEl.textContent = "100%";
+                    barEl.style.width = "100%";
+                    spinnerEl.classList.add("done");     // 转圈定格为完成色
+                    cancelBtn.textContent = "关闭";      // 结束后按钮变"关闭"，只收起面板
+
+                    if (t.status === "completed") {
+                        statusEl.textContent = "导出完成";
+                        currentEl.textContent = `成功 ${done} 篇${failed ? `，失败 ${failed} 篇` : ""}`;
+                        renderExportSteps(5);
+                        doneActions.style.display = "block";
+                        pushExportLog(`导出完成：成功 ${done} 篇${failed ? `，失败 ${failed} 篇` : ""}`, "ok");
+                        showToast(`导出完成，共 ${done} 篇`, "success");
+                        // 渲染合集文件下载链接（Markdown/HTML/Word/PDF 合并为一份）
+                        renderCollectionLinks(t.collection_files);
+                        // 渲染整包 ZIP 下载（分篇独立文章按格式打包 + 整个导出文件夹打包）
+                        renderBundleLinks(t.export_bundle);
+                        // 导出完成后刷新"已下载"标记（从下载历史取最新数据）
+                        loadDownloadedIndex();
+                        // 恢复所有行上可能新增的"已下载"徽章
+                        refreshDownloadBadges();
+                    } else if (t.status === "cancelled") {
+                        statusEl.textContent = "已停止";
+                        currentEl.textContent = "导出已停止" + (t.stop_reason ? `（${t.stop_reason}）` : "");
+                        pushExportLog("任务已被用户停止" + (t.stop_reason ? `（${t.stop_reason}）` : ""), "err");
+                        showToast("导出已停止", "info");
+                    } else {
+                        statusEl.textContent = "导出失败";
+                        currentEl.textContent = "导出失败" + (t.stop_reason ? `：${t.stop_reason}` : "");
+                        pushExportLog("导出失败：" + (t.stop_reason || "未知原因"), "err");
+                        showToast("导出失败", "error");
+                    }
+                }
+            } catch (err) { /* 网络抖动忽略本轮 */ }
+        }, 1000);
+    }
+
+    /**
+     * 从下载历史建立"已下载"链接索引
+     */
+    async function loadDownloadedIndex() {
+        try {
+            const { data } = await fetchJSON("/api/articles/history?limit=0");
+            const history = data.history || [];
+            downloadedLinks = new Set(history
+                .filter(function (h) { return h.success !== false && h.link; })
+                .map(function (h) { return normalizeLink(h.link); }));
+        } catch (err) { /* 历史加载失败不影响主流程 */ }
+    }
+
+    /**
+     * 按 downloadedLinks 重刷表格里的"已下载"徽章
+     */
+    function refreshDownloadBadges() {
+        document.querySelectorAll("#article-list tr[data-link]").forEach(function (tr) {
+            const isDl = downloadedLinks.has(normalizeLink(tr.dataset.link));
+            const titleCell = tr.querySelector(".t-title");
+            if (!titleCell) return;
+            const exist = titleCell.querySelector(".dl-badge");
+            if (isDl && !exist) {
+                const badge = document.createElement("span");
+                badge.className = "dl-badge";
+                badge.textContent = "已下载";
+                titleCell.appendChild(badge);
+            } else if (!isDl && exist) {
+                exist.remove();
+            }
+        });
+    }
+
+    /* ================= 事件绑定 ================= */
+
+    function bindEvents() {
+        // 通道切换：微信读书窗口 / MMTLS 原生直连（2026-10-20 恢复双通道可选）
+        const channelSelect = document.getElementById("channel-select");
+        if (channelSelect) {
+            channelSelect.value = currentChannelMode; // 与默认模式保持同步
+            channelSelect.addEventListener("change", function (e) {
+                currentChannelMode = e.target.value;
+                wizardAutoOpened = false; // 切换通道后重置标记，允许新通道首次自动唤起一次向导
+                refreshArticlesCredPill(); // 直连凭据徽章仅在 native 模式显示
+                // 切换通道后来源徽章清零隐藏，等下一次同步再显示真实来源
+                const srcPill = document.getElementById("actual-channel-pill");
+                if (srcPill) {
+                    srcPill.textContent = "";
+                    srcPill.style.display = "none";
+                }
+                showToast(currentChannelMode === "weread"
+                    ? "已切换到微信读书通道"
+                    : "已切换到微信客户端直连通道", "info");
+            });
+        }
+        // 直连向导与凭证状态
+        const openGuideBtn = document.getElementById("open-driver-guide-btn");
+        if (openGuideBtn) {
+            openGuideBtn.addEventListener("click", function () {
+                openMmtlsGuideModal(currentFakeId, currentAccountName);
+            });
+        }
+        const credPill = document.getElementById("articles-cred-pill");
+        if (credPill) {
+            credPill.addEventListener("click", function () {
+                openMmtlsGuideModal(currentFakeId, currentAccountName);
+            });
+        }
+        // 微信读书账号池：状态条刷新 + 扫码登录/切换账号 + 退出登录
+        const wereadLoginBtn = document.getElementById("weread-login-btn");
+        if (wereadLoginBtn) {
+            wereadLoginBtn.addEventListener("click", openWereadLoginModal);
+        }
+        const wereadLogoutBtn = document.getElementById("weread-logout-btn");
+        if (wereadLogoutBtn) {
+            wereadLogoutBtn.addEventListener("click", confirmWereadLogout);
+        }
+        refreshWereadAccountPill();
+        refreshArticlesCredPill();
+
+        // 公众号切换
+        document.getElementById("account-select").addEventListener("change", function (e) {
+            if (!e.target.value) return;
+            switchAccount(e.target.value);
+            refreshArticlesCredPill();
+            // 切换公众号后隐藏来源徽章，避免显示上一个公众号的通道
+            const pill = document.getElementById("actual-channel-pill");
+            if (pill) {
+                pill.textContent = "";
+                pill.style.display = "none";
+            }
+        });
+
+        // 导入全量历史文章
+        const importBtn = document.getElementById("import-articles-btn");
+        if (importBtn) {
+            importBtn.addEventListener("click", function () {
+                openImportModal(currentFakeId, currentAccountName);
+            });
+        }
+
+        // 加载全部 / 继续加载 / 重新加载
+        document.getElementById("load-all-btn").addEventListener("click", function () {
+            if (loadInterrupted && allArticles.length > 0) {
+                loadAllArticles(false); // 断点续拉：保留已加载部分，从断点继续
+            } else {
+                loadAllArticles(allArticles.length > 0); // 有完整数据时强制重来
+            }
+        });
+
+        // 全选：勾选当前表格可见的所有行
+        document.getElementById("select-all-btn").addEventListener("click", function () {
+            setAllRowsChecked(true);
+        });
+
+        // 取消：清空当前视图的所有勾选
+        document.getElementById("deselect-all-btn").addEventListener("click", function () {
+            setAllRowsChecked(false);
+        });
+
+        // 反选：当前视图勾选状态取反
+        document.getElementById("invert-select-btn").addEventListener("click", function () {
+            document.querySelectorAll("#article-list tr[data-link]").forEach(function (tr) {
+                const cb = tr.querySelector(".row-check");
+                if (!cb) return;
+                cb.checked = !cb.checked;
+                const link = normalizeLink(tr.dataset.link);
+                if (cb.checked) selectedLinks.add(link);
+                else selectedLinks.delete(link);
+            });
+            updateExportButton();
+        });
+
+        // 排序切换：下拉框选择「从新到旧」或「从旧到新」后立即重排表格
+        document.getElementById("sort-order-select").addEventListener("change", function (e) {
+            sortOldestFirst = e.target.value === "oldest"; // 选「从旧到新」才需要反转
+            saveExportPrefs({ sortOrder: e.target.value }); // 记住排序方向，刷新后保持
+            renderTable(false); // 排序变化必须全量重渲染
+        });
+
+        // 本地即时搜索：输入即过滤（数据已全量在内存，无需请求后端）
+        document.getElementById("article-keyword").addEventListener("input", function () {
+            renderTable(false);
+        });
+
+        // 格式 chips 多选切换
+        document.getElementById("format-chips").addEventListener("click", function (e) {
+            if (e.target.classList && e.target.classList.contains("fmt-chip")) {
+                e.target.classList.toggle("active");
+                // 记住当前勾选的格式集合（数组），刷新后按原样恢复
+                saveExportPrefs({ formats: getSelectedFormats() });
+            }
+        });
+
+        // 配图模式切换（缩略图 / 原图 / 无图）：记住选择，刷新后保持
+        document.getElementById("image-mode").addEventListener("change", function (e) {
+            saveExportPrefs({ imageMode: e.target.value });
+        });
+
+        // 批量导出
+        document.getElementById("export-selected-btn").addEventListener("click", exportSelected);
+
+        // 导出文章链接
+        const linksBtn = document.getElementById("export-links-btn");
+        if (linksBtn) {
+            linksBtn.addEventListener("click", function () {
+                openExportLinksModal(true);
+            });
+        }
+
+        // 导出标题+链接
+        const titleLinksBtn = document.getElementById("export-title-links-btn");
+        if (titleLinksBtn) {
+            titleLinksBtn.addEventListener("click", function () {
+                openExportLinksModal(false);
+            });
+        }
+
+        // 停止导出 / 关闭面板：同一按钮复用
+        document.getElementById("cancel-task-btn").addEventListener("click", function () {
+            // 轮询已停止（exportTimer 为空）说明任务已结束，此时按钮是"关闭"：只收起悬浮面板
+            if (!exportTimer) {
+                document.getElementById("export-task-card").style.display = "none";
+                return;
+            }
+            if (!currentTaskId) return;
+            postJSON(`/api/articles/download-cancel/${currentTaskId}`, {})
+                .then(function () { showToast("正在停止导出任务", "info"); })
+                .catch(function () { showToast("停止失败", "error"); });
+        });
+
+        // 清空日志：只清空终端框内容，不影响正在跑的任务
+        document.getElementById("clear-log-btn").addEventListener("click", function () {
+            exportLogs = [];
+            renderExportLog();
+        });
+
+        // 打开下载文件夹
+        document.getElementById("open-folder-btn").addEventListener("click", function () {
+            postJSON("/api/articles/open-folder", { account: currentAccountName })
+                .then(function ({ ok, data }) {
+                    if (!ok) showToast(data.error || "打开文件夹失败", "error");
+                });
+        });
+    }
+
+    /* ================= MMTLS 原生直连同步向导 ================= */
+
+    /**
+     * 刷新「微信读书账号」状态条（工具栏 pill + 登录按钮显隐）
+     * 数据源：GET /api/auth/status —— logged_in=true 表示账号池有 active 账号可用
+     */
+    // 记录当前登录账号的 vid，退出登录时精确移除这一个账号
+    let currentWereadVid = "";
+
+    async function refreshWereadAccountPill() {
+        const pill = document.getElementById("weread-status-pill");
+        const btn = document.getElementById("weread-login-btn");
+        const logoutBtn = document.getElementById("weread-logout-btn");
+        if (!pill || !btn) return;
+        try {
+            const { ok, data } = await fetchJSON("/api/auth/status");
+            if (ok && data && data.logged_in) {
+                const info = data.account_info || {};
+                const ps = data.pool_summary || {};
+                currentWereadVid = info.vid || "";
+                // 账号池可用数：优先 active（正在服役），异常时回退 total
+                const poolN = (typeof ps.active === "number") ? ps.active
+                    : ((typeof ps.total === "number") ? ps.total : 1);
+                pill.innerHTML = `<span style="color:#10b981;font-weight:700;">●</span> 微信读书：${escapeHtml(info.nickname || "已登录")}（账号池 ${poolN} 个可用）`;
+                pill.style.color = "var(--archive-success,#10b981)";
+                pill.title = "微信读书账号池正常，微信读书通道可直接同步";
+                // 登录按钮常显：已登录时作为「切换账号」入口（扫码可为账号池新增账号）
+                btn.textContent = "切换账号";
+                btn.style.display = "";
+                // 已登录才显示「退出登录」
+                if (logoutBtn) logoutBtn.style.display = "";
+            } else {
+                // 注意：logged_in=false 不等于"没登录"。账号因频控进入冷却时也会是 false，
+                // 这时要明确显示"冷却中 + 剩余秒数"，否则会被误判成掉登录。
+                const info = (data && data.account_info) || {};
+                const ps = (data && data.pool_summary) || {};
+                const cdUntil = (data && typeof data.cooldown_until === "number") ? data.cooldown_until : 0;
+                const cdLeft = cdUntil ? Math.max(0, Math.round(cdUntil - Date.now() / 1000)) : 0;
+                if (ps.cooldown > 0 && info.nickname) {
+                    currentWereadVid = info.vid || "";
+                    pill.innerHTML = `<span style="color:#f59e0b;font-weight:700;">●</span> 微信读书：${escapeHtml(info.nickname)}（服务端限流，本地计时约 ${cdLeft} 秒）`;
+                    pill.style.color = "var(--archive-warning,#f59e0b)";
+                    // 【精准提示·2026-10-21】本地倒计时只是保护性节流，不代表服务端已恢复。
+                    // 明确告知"服务端窗口通常更长"，并直接给出两条出路，避免用户倒计时到点就连点。
+                    pill.title = "账号本身有效，是微信读书服务端按请求频次限流（-2014）。"
+                        + "本地倒计时只是保护性节流，不代表服务端已恢复，服务端窗口通常更长。"
+                        + "请完全静默 30~60 分钟再试，期间勿反复点击同步；"
+                        + "若持续失败，可点「切换账号」换个微信号扫码。";
+                    btn.textContent = "切换账号";
+                    btn.style.display = "";
+                    if (logoutBtn) logoutBtn.style.display = "";
+                } else {
+                    currentWereadVid = "";
+                    pill.innerHTML = `<span style="color:#f59e0b;font-weight:700;">●</span> 微信读书未登录`;
+                    pill.style.color = "var(--archive-warning,#f59e0b)";
+                    pill.title = "微信读书通道需要至少一个已登录账号，请点击「扫码登录微信读书」";
+                    btn.textContent = "扫码登录微信读书";
+                    btn.style.display = "";
+                    if (logoutBtn) logoutBtn.style.display = "none";
+                }
+            }
+        } catch (e) {
+            currentWereadVid = "";
+            pill.innerHTML = `<span style="color:#f59e0b;font-weight:700;">●</span> 微信读书状态未知`;
+            pill.style.color = "var(--archive-warning,#f59e0b)";
+            btn.textContent = "扫码登录微信读书";
+            btn.style.display = "";
+            if (logoutBtn) logoutBtn.style.display = "none";
+        }
+    }
+
+    /**
+     * 退出微信读书登录
+     * 注意：后端 /api/auth/status 是根据「账号池是否有 active 账号」判定登录态的，
+     * 所以退出必须真正把账号从账号池移除，否则界面仍然显示已登录。
+     */
+    function confirmWereadLogout() {
+        Modal.confirm(
+            "退出微信读书登录",
+            "将把当前账号从本地账号池中移除，之后需要重新扫码才能同步文章。确定退出吗？",
+            async function () {
+                try {
+                    const { ok, data } = await postJSON("/api/auth/logout", { vid: currentWereadVid });
+                    if (ok) {
+                        showToast(data && data.message ? data.message : "已退出登录", "success");
+                        refreshWereadAccountPill();
+                    } else {
+                        showToast((data && data.error) || "退出失败，请重试", "error");
+                    }
+                } catch (err) {
+                    showToast("退出失败：无法连接后端服务", "error");
+                }
+            }
+        );
+    }
+
+    /**
+     * 微信读书扫码登录弹窗
+     * 流程：POST /api/auth/login 取二维码 → 每 2 秒轮询 GET /api/auth/status
+     * 状态机：scanning(待扫码) → scanned(已扫码待确认) → success(入库账号池)
+     *         / expired|failed(显示"重新获取二维码"按钮)
+     */
+    function openWereadLoginModal() {
+        let pollTimer = null;
+        let stopped = false; // 弹窗已关闭标记，防止关闭后回调还改 DOM
+
+        // 请求一张新二维码（首次打开 & 点击"重新获取"时调用）
+        async function startLogin() {
+            const box = document.getElementById("weread-qr-box");
+            const msg = document.getElementById("weread-login-msg");
+            const refreshBtn = document.getElementById("weread-qr-refresh-btn");
+            if (refreshBtn) refreshBtn.style.display = "none";
+            if (box) box.innerHTML = `<p style="color:#64748b;font-size:13px;line-height:200px;margin:0;">正在获取二维码…</p>`;
+            if (msg) msg.textContent = "正在获取二维码…";
+            try {
+                const { ok, data } = await postJSON("/api/auth/login", {});
+                if (stopped) return;
+                if (!ok || !data || !data.qrcode_url) {
+                    if (msg) msg.textContent = (data && data.error) ? data.error : "获取二维码失败，请重试";
+                    if (refreshBtn) refreshBtn.style.display = "";
+                    return;
+                }
+                if (box) box.innerHTML = `<img src="${data.qrcode_url}" alt="微信读书登录二维码" style="width:200px;height:200px;display:block;">`;
+                if (msg) msg.textContent = "请使用微信扫描二维码授权登录";
+            } catch (e) {
+                if (!stopped) {
+                    if (msg) msg.textContent = "获取二维码失败: " + (e.message || e);
+                    if (refreshBtn) refreshBtn.style.display = "";
+                }
+            }
+        }
+
+        Modal.open({
+            title: "扫码登录微信读书",
+            content: `
+                <div style="text-align:center;padding:8px 0;">
+                    <div id="weread-qr-box" style="display:inline-block;min-width:220px;min-height:220px;border:1px solid var(--archive-border);border-radius:6px;padding:10px;background:#ffffff;box-sizing:border-box;">
+                        <p style="color:#64748b;font-size:13px;line-height:200px;margin:0;">正在获取二维码…</p>
+                    </div>
+                    <p id="weread-login-msg" style="margin:12px 0 0;font-size:13px;color:var(--archive-text-secondary);">正在初始化…</p>
+                    <button id="weread-qr-refresh-btn" class="archive-btn archive-btn-secondary archive-btn-sm" style="display:none;margin-top:10px;">重新获取二维码</button>
+                </div>`,
+            onOpen: function () {
+                startLogin();
+                // 轮询登录状态（后端 /api/auth/status 同时返回 login_state 与 logged_in）
+                pollTimer = setInterval(async function () {
+                    try {
+                        const { ok, data } = await fetchJSON("/api/auth/status");
+                        if (!ok || !data || stopped) return;
+                        const ls = data.login_state || {};
+                        const msgEl = document.getElementById("weread-login-msg");
+                        if (ls.status === "scanned") {
+                            if (msgEl) msgEl.textContent = "已扫码，请在手机微信上点击确认登录";
+                        } else if (ls.status === "success" || data.logged_in) {
+                            if (msgEl) msgEl.textContent = ls.message || "登录成功！";
+                            clearInterval(pollTimer); pollTimer = null;
+                            showToast("微信读书登录成功，账号已入账号池", "success");
+                            refreshWereadAccountPill();
+                            setTimeout(function () { Modal.close(); }, 800);
+                        } else if (ls.status === "expired" || ls.status === "failed") {
+                            if (msgEl) msgEl.textContent = ls.message || "二维码已过期，请重新获取";
+                            const rb = document.getElementById("weread-qr-refresh-btn");
+                            if (rb) rb.style.display = "";
+                        }
+                        // scanning 状态无需改文案（startLogin 已提示）
+                    } catch (e) { /* 单次轮询失败忽略，下一轮重试 */ }
+                }, 2000);
+                const rb = document.getElementById("weread-qr-refresh-btn");
+                if (rb) rb.addEventListener("click", startLogin);
+            },
+            onClose: function () {
+                stopped = true;
+                if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+                refreshWereadAccountPill(); // 关窗时同步一次状态条
+            }
+        });
+    }
+
+    async function refreshArticlesCredPill() {
+        const pill = document.getElementById("articles-cred-pill");
+        if (!pill) return;
+        // 直连凭据徽章只在 native 模式下有意义；微信读书模式下隐藏，避免误导
+        if (currentChannelMode !== "native") {
+            pill.style.display = "none";
+            return;
+        }
+        pill.style.display = "";
+        try {
+            const { ok, data } = await fetchJSON("/api/wechat/credential/info");
+            if (ok && data && data.available) {
+                const mins = Math.max(1, Math.round((data.remaining_seconds || 0) / 60));
+                pill.innerHTML = `<span style="color:#10b981;font-weight:700;">●</span> 凭据已就绪 (约 ${mins} 分钟)`;
+                pill.style.color = "var(--archive-success, #10b981)";
+                pill.style.borderColor = "rgba(16, 185, 129, 0.4)";
+                pill.title = "MMTLS 直连凭据正常有效，点击打开向导";
+            } else {
+                pill.innerHTML = `<span style="color:#f59e0b;font-weight:700;">●</span> 直连待激活 (点击打开向导)`;
+                pill.style.color = "var(--archive-warning, #f59e0b)";
+                pill.style.borderColor = "rgba(245, 158, 11, 0.4)";
+                pill.title = "未在电脑微信中滑动或凭据已过期，点击打开向导";
+            }
+        } catch (e) {}
+    }
+
+    function openMmtlsGuideModal(targetFakeId, targetName, isExpired) {
+        const currentAcc = accountsList.find(function (a) { return a.fakeid === (targetFakeId || currentFakeId); });
+        let curName = targetName || (currentAcc ? currentAcc.nickname : currentAccountName) || "目标公众号";
+        if (curName.includes("miniprogram") || curName === "unknown") {
+            curName = (currentAcc && currentAcc.nickname && !currentAcc.nickname.includes("miniprogram")) ? currentAcc.nickname : "公众号";
+        }
+        const curFid = targetFakeId || currentFakeId || "";
+        let pollTimer = null;
+
+        Modal.open({
+            title: "MMTLS 原生协议直连同步向导",
+            content: `
+                <div style="font-size:13px;line-height:1.7;color:var(--archive-text-secondary);max-height:72vh;overflow-y:auto;padding-right:6px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;background:var(--archive-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius);padding:12px 14px;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+                        <div>
+                            <div style="font-size:12px;color:var(--archive-text-secondary);">当前同步公众号：</div>
+                            <div style="font-size:16px;font-weight:700;color:var(--archive-text);">${escapeHtml(curName)}</div>
+                        </div>
+                        <div id="modal-guide-cred-badge" style="font-size:11.5px;font-family:ui-monospace,monospace;padding:4px 10px;border-radius:2px;background:rgba(245,158,11,0.12);color:var(--archive-warning,#f59e0b);border:1px solid rgba(245,158,11,0.3);font-weight:700;">
+                            [STATUS] 正在初始化嗅探监听…
+                        </div>
+                    </div>
+
+                    ${isExpired ? `
+                    <div id="modal-guide-expired-alert" style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.3);border-radius:2px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;color:var(--archive-danger,#ef4444);display:flex;align-items:center;gap:8px;">
+                        <span style="font-weight:700;font-family:ui-monospace,monospace;">[ALERT]</span>
+                        <div>微信会话通信密钥已自然过期 (微信每隔约30~60分钟自动刷新)，已自动启动捕获，在电脑微信中轻点一下文章即可重新激活！</div>
+                    </div>
+                    ` : ''}
+
+                    <!-- 三步卡片 -->
+                    <div style="display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:14px;">
+                        <!-- 步骤 1 -->
+                        <div style="display:flex;gap:12px;background:var(--archive-card-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius);padding:12px 14px;align-items:flex-start;">
+                            <div style="width:24px;height:24px;border-radius:2px;background:var(--archive-primary);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;flex-shrink:0;">1</div>
+                            <div style="flex:1;">
+                                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;flex-wrap:wrap;gap:6px;">
+                                    <div style="font-weight:700;color:var(--archive-text);">纯自研本地靶向嗅探已自动就绪</div>
+                                    <span id="modal-driver-status-pill" style="font-size:11px;font-family:ui-monospace,monospace;color:var(--archive-primary,#2563eb);font-weight:700;">[LISTENING] 正在监听微信流量</span>
+                                </div>
+                                <div style="font-size:12px;color:var(--archive-text-secondary);margin-bottom:8px;">
+                                    系统已就绪，正在静默等待电脑微信产生的文章通信流量。
+                                </div>
+                                <button id="modal-restart-sniff-btn" class="archive-btn archive-btn-secondary archive-btn-sm" style="font-size:12px;">重新启动嗅探监听</button>
+                            </div>
+                        </div>
+
+                        <!-- 步骤 2 -->
+                        <div style="display:flex;gap:12px;background:var(--archive-card-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius);padding:12px 14px;align-items:flex-start;">
+                            <div style="width:24px;height:24px;border-radius:2px;background:var(--archive-primary);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;flex-shrink:0;">2</div>
+                            <div style="flex:1;">
+                                <div style="font-weight:700;color:var(--archive-text);margin-bottom:4px;">在电脑微信中轻点该公众号文章</div>
+                                <div style="font-size:12px;color:var(--archive-text-secondary);line-height:1.6;">
+                                    打开电脑微信，在搜索栏进入 <b>「${escapeHtml(curName)}」</b> 公众号，<b>点开任意一篇文章</b>（或进入主页向下滚动滚轮）。
+                                </div>
+                                <div style="margin-top:6px;font-size:11.5px;color:var(--archive-text-secondary);background:var(--archive-bg);padding:6px 10px;border-radius:2px;border:1px dashed var(--archive-border);">
+                                    [说明] 关键机制：只要在电脑微信中点开一次推文，系统将在 <b>0.1 秒内自动截获最新密钥</b>并恢复网络，免除繁琐配置！
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 步骤 3 -->
+                        <div style="display:flex;gap:12px;background:var(--archive-card-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius);padding:12px 14px;align-items:flex-start;">
+                            <div style="width:24px;height:24px;border-radius:2px;background:var(--archive-primary);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;flex-shrink:0;">3</div>
+                            <div style="flex:1;">
+                                <div style="font-weight:700;color:var(--archive-text);margin-bottom:4px;">激活并立即全量同步</div>
+                                <div id="modal-step3-desc" style="font-size:12px;color:var(--archive-text-secondary);margin-bottom:8px;">
+                                    捕获到通信密钥后，即可全量无损同步所有历史文章（含阅读量、点赞数）。
+                                </div>
+                                <button id="modal-sync-now-btn" class="archive-btn archive-btn-primary" style="width:100%;padding:9px;font-size:13px;font-weight:700;">我已在微信打开文章，立即全量同步推文</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `,
+            footer: `
+                <button class="archive-btn archive-btn-secondary" onclick="Modal.close()">关闭</button>
+            `,
+            onOpen: function () {
+                // 自动启动本地靶向嗅探器（超时 180 秒）
+                fetchJSON("/api/wechat/credential/start", {
+                    method: "POST",
+                    body: JSON.stringify({ timeout: 180 })
+                }).catch(function () {});
+
+                const restartBtn = document.getElementById("modal-restart-sniff-btn");
+                if (restartBtn) {
+                    restartBtn.addEventListener("click", async function () {
+                        restartBtn.disabled = true;
+                        restartBtn.textContent = "正在重启嗅探...";
+                        try {
+                            const r = await fetchJSON("/api/wechat/credential/start", {
+                                method: "POST",
+                                body: JSON.stringify({ timeout: 180 })
+                            });
+                            if (r.ok) {
+                                showToast("本地靶向嗅探已就绪，正在监听微信流量", "success");
+                            } else {
+                                showToast("启动嗅探失败", "error");
+                            }
+                        } catch (e) {
+                            showToast("调起嗅探失败: " + e.message, "error");
+                        } finally {
+                            restartBtn.disabled = false;
+                            restartBtn.textContent = "重新启动嗅探监听";
+                            checkCred();
+                        }
+                    });
+                }
+
+                const syncNowBtn = document.getElementById("modal-sync-now-btn");
+                if (syncNowBtn) {
+                    syncNowBtn.addEventListener("click", function () {
+                        Modal.close();
+                        if (targetFakeId && targetFakeId !== currentFakeId) {
+                            switchAccount(targetFakeId);
+                        } else {
+                            loadAllArticles(true);
+                        }
+                    });
+                }
+
+                async function checkCred() {
+                    try {
+                        const [infoRes, statusRes] = await Promise.all([
+                            fetchJSON("/api/wechat/credential/info"),
+                            fetchJSON("/api/wechat/credential/status")
+                        ]);
+                        const badge = document.getElementById("modal-guide-cred-badge");
+                        const pill = document.getElementById("modal-driver-status-pill");
+                        const desc = document.getElementById("modal-step3-desc");
+                        if (!badge) return;
+
+                        const info = infoRes.data || {};
+                        const stat = statusRes.data || {};
+
+                        if (info.available || stat.phase === "captured") {
+                            const expAlert = document.getElementById("modal-guide-expired-alert");
+                            if (expAlert) expAlert.style.display = "none";
+                            const mins = Math.max(1, Math.round((info.remaining_seconds || 0) / 60));
+                            badge.innerHTML = `[ONLINE] 微信直连凭据已就绪 (剩余约 ${mins} 分钟)`;
+                            badge.style.background = "rgba(16,185,129,0.12)";
+                            badge.style.color = "var(--archive-success,#10b981)";
+                            badge.style.borderColor = "rgba(16,185,129,0.35)";
+                            if (pill) {
+                                pill.textContent = "[ACTIVE] 凭据已激活就绪";
+                                pill.style.color = "var(--archive-success,#10b981)";
+                            }
+                            if (desc) {
+                                desc.innerHTML = `<span style="color:var(--archive-success,#10b981);font-weight:600;">[OK] 凭据已成功捕获！点击下方按钮立即开始全量归档！</span>`;
+                            }
+                            if (syncNowBtn) {
+                                syncNowBtn.textContent = "[凭据已就绪] 立即全量同步推文";
+                            }
+                        } else if (stat.phase === "listening") {
+                            badge.innerHTML = `[LISTENING] 正在监听微信操作 (剩余 ${stat.remaining_seconds || 0}s)`;
+                            badge.style.background = "rgba(37,99,235,0.12)";
+                            badge.style.color = "var(--archive-primary,#2563eb)";
+                            badge.style.borderColor = "rgba(37,99,235,0.3)";
+                            if (pill) {
+                                pill.textContent = "● 嗅探代理监听中 (port " + (stat.port || 19890) + ")";
+                                pill.style.color = "var(--archive-primary,#2563eb)";
+                            }
+                        } else {
+                            badge.innerHTML = "⏳ 待在微信中点开文章激活";
+                            badge.style.background = "rgba(245,158,11,0.12)";
+                            badge.style.color = "var(--archive-warning,#f59e0b)";
+                            badge.style.borderColor = "rgba(245,158,11,0.3)";
+                            if (pill) {
+                                pill.textContent = "● 等待微信主页或文章浏览";
+                                pill.style.color = "var(--archive-warning,#f59e0b)";
+                            }
+                        }
+                    } catch (e) {}
+                }
+
+                checkCred();
+                pollTimer = setInterval(checkCred, 1500);
+            },
+            onClose: function () {
+                if (pollTimer) clearInterval(pollTimer);
+                refreshArticlesCredPill();
+                // 关窗时若仍在嗅探，停止并恢复网络
+                fetchJSON("/api/wechat/credential/status").then(function (r) {
+                    if (r && r.data && r.data.phase === "listening") {
+                        fetchJSON("/api/wechat/credential/stop", { method: "POST" }).catch(function () {});
+                    }
+                }).catch(function () {});
+            }
+        });
+    }
+
+    window.openMmtlsGuideModal = openMmtlsGuideModal;
+
+    /* ================= 导入全量历史文章模态框 ================= */
+
+    function openImportModal(targetFakeId, targetName) {
+        const currentAcc = accountsList.find(function (a) { return a.fakeid === (targetFakeId || currentFakeId); });
+        const curName = targetName || (currentAcc ? currentAcc.nickname : currentAccountName);
+        const curFid = targetFakeId || currentFakeId;
+
+        Modal.open({
+            title: "导入全量历史文章数据包",
+            content: `
+                <div style="font-size:13px;line-height:1.75;color:var(--archive-text-secondary);">
+                    <p style="margin:0 0 10px;">
+                        支持导入公众号历史文章数据包（Excel / JSON / CSV），自动清洗去重、解析<b>阅读量、点赞量、在看数</b>并存入本地文章库。
+                    </p>
+                    <div style="background:var(--archive-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius);padding:12px;margin-bottom:14px;">
+                        <div style="font-weight:700;color:var(--archive-text);margin-bottom:6px;font-family:ui-monospace,monospace;font-size:12.5px;">[指引] 数据包导入流程：</div>
+                        <ol style="margin:0 0 0 18px;padding:0;font-size:12.5px;">
+                            <li>准备好目标公众号的文章数据包（Excel / JSON / CSV）；</li>
+                            <li>在下方选取文件或直接拖入上传；</li>
+                            <li>系统秒级完成自动清洗去重，完整解析核心指标并存入本地文章库。</li>
+                        </ol>
+                    </div>
+
+                    <div class="archive-form-group" style="margin-bottom:12px;">
+                        <label style="display:block;font-weight:600;margin-bottom:6px;color:var(--archive-text);">目标公众号：</label>
+                        <select id="import-account-select" class="archive-input" style="width:100%;">
+                            <option value="">（自动从数据包中识别公众号并智能建档）</option>
+                            ${accountsList.map(function(a) {
+                                return `<option value="${escapeHtml(a.fakeid)}" ${a.fakeid === curFid ? 'selected' : ''}>${escapeHtml(a.nickname)}</option>`;
+                            }).join('')}
+                        </select>
+                    </div>
+
+                    <div class="archive-form-group">
+                        <label style="display:block;font-weight:600;margin-bottom:6px;color:var(--archive-text);">选择导出的数据文件：</label>
+                        <input type="file" id="import-file-input" class="archive-input" accept=".xlsx,.xls,.json,.csv" style="width:100%;padding:6px 10px;">
+                        <p style="margin:6px 0 0;font-size:12px;color:var(--archive-text-secondary);">
+                            支持标准 <b>.xlsx</b>（包含阅读数、点赞数、发布时间）、<b>.json</b>、<b>.csv</b> 格式数据包。
+                        </p>
+                    </div>
+
+                    <!-- 【粘贴链接导入 · 2026-10-21】没有数据包也能用：
+                         直接把文章链接粘进来，系统逐条联网抓标题/发布时间，解析成文章条目入库。
+                         与上面的文件导入是两条并列通道，任选其一即可。 -->
+                    <div class="archive-form-group" style="margin-top:14px;">
+                        <label style="display:block;font-weight:600;margin-bottom:6px;color:var(--archive-text);">或：直接粘贴文章链接（每行一条）</label>
+                        <textarea id="import-links-input" class="archive-input" rows="5"
+                            placeholder="https://mp.weixin.qq.com/s/xxxxxxxxxxxx&#10;https://mp.weixin.qq.com/s/yyyyyyyyyyyy"
+                            style="width:100%;font-family:ui-monospace,monospace;font-size:12.5px;line-height:1.6;resize:vertical;padding:8px 10px;"></textarea>
+                        <p style="margin:6px 0 0;font-size:12px;color:var(--archive-text-secondary);">
+                            系统会逐条抓取标题与发布时间，解析成文章条目并入上方所选公众号的本地文章库（刷新后依然保留）。
+                        </p>
+                    </div>
+
+                    <div id="import-status-msg" style="margin-top:12px;font-weight:600;font-size:13px;display:none;"></div>
+                </div>
+            `,
+            footer: `
+                <button class="archive-btn archive-btn-secondary" onclick="Modal.close()">取消</button>
+                <button id="modal-import-links-btn" class="archive-btn archive-btn-secondary">粘贴链接导入</button>
+                <button id="modal-do-import-btn" class="archive-btn archive-btn-primary">立即开始导入入库</button>
+            `,
+            onOpen: function () {
+                const doImportBtn = document.getElementById("modal-do-import-btn");
+                const fileInput = document.getElementById("import-file-input");
+                const accSelect = document.getElementById("import-account-select");
+                const statusMsg = document.getElementById("import-status-msg");
+                const linksInput = document.getElementById("import-links-input");
+                const linksBtn = document.getElementById("modal-import-links-btn");
+
+                // 【粘贴链接导入】没有数据包时，直接把链接粘进来 → 抓取解析 → 入库
+                if (linksBtn && linksInput) {
+                    linksBtn.addEventListener("click", async function () {
+                        const text = (linksInput.value || "").trim();
+                        if (!text) {
+                            Toast.show("请先粘贴至少一条文章链接", "warning");
+                            return;
+                        }
+                        // 归属公众号优先用下拉框所选；下拉没选（空值）则回退到当前打开的公众号
+                        const targetFid = (accSelect && accSelect.value) || currentFakeId || "";
+                        const accObj = accountsList.find(function (a) { return a.fakeid === targetFid; });
+                        const targetName = accObj ? accObj.nickname : (curName || currentAccountName);
+
+                        linksBtn.disabled = true;
+                        linksBtn.textContent = "正在解析链接...";
+                        statusMsg.style.display = "block";
+                        statusMsg.style.color = "var(--archive-primary, #2563eb)";
+                        statusMsg.textContent = "正在逐条抓取文章信息，链接较多时需要一点时间，请稍候...";
+
+                        try {
+                            const resp = await fetch("/api/articles/import-links", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                    fakeid: targetFid,
+                                    account_name: targetName,
+                                    urls: text
+                                })
+                            });
+                            const resData = await resp.json().catch(() => ({}));
+
+                            if (resp.ok && resData.success) {
+                                Toast.show(resData.message || "链接导入成功", "success");
+                                Modal.close();
+                                // 切到目标公众号，直接看导入结果（switchAccount 会优先读本地缓存，秒开）
+                                const goFid = resData.fakeid || targetFid;
+                                if (goFid) switchAccount(goFid);
+                            } else {
+                                // 失败时把逐条失败原因也列出来，方便用户排查是哪条链接有问题
+                                const failList = (resData.failed || []).map(function (f) {
+                                    return "· " + (f.url || "") + " — " + (f.error || "未知原因");
+                                }).join("\n");
+                                statusMsg.style.color = "var(--archive-danger, #e53e3e)";
+                                statusMsg.innerHTML = "链接导入失败：" + escapeHtml(resData.error || resData.message || "未知错误") +
+                                    (failList ? "<br><span style='font-weight:400;font-size:12px;white-space:pre-wrap;'>" +
+                                        escapeHtml(failList) + "</span>" : "");
+                            }
+                        } catch (err) {
+                            statusMsg.style.color = "var(--archive-danger, #e53e3e)";
+                            statusMsg.textContent = "链接导入请求失败: " + err.message;
+                        } finally {
+                            linksBtn.disabled = false;
+                            linksBtn.textContent = "粘贴链接导入";
+                        }
+                    });
+                }
+
+                if (doImportBtn && fileInput) {
+                    doImportBtn.addEventListener("click", async function () {
+                        const file = fileInput.files && fileInput.files[0];
+                        if (!file) {
+                            Toast.show("请先选择要导入的数据文件", "warning");
+                            return;
+                        }
+
+                        doImportBtn.disabled = true;
+                        doImportBtn.textContent = "正在解析并导入...";
+                        statusMsg.style.display = "block";
+                        statusMsg.style.color = "var(--archive-primary, #2563eb)";
+                        statusMsg.textContent = `正在读取并合并文章数据 (${(file.size / 1024).toFixed(1)} KB)...`;
+
+                        try {
+                            const formData = new FormData();
+                            formData.append("file", file);
+                            if (accSelect && accSelect.value) {
+                                formData.append("fakeid", accSelect.value);
+                            }
+
+                            const resp = await fetch("/api/articles/import-batch", {
+                                method: "POST",
+                                body: formData
+                            });
+                            const resData = await resp.json().catch(() => ({}));
+
+                            if (resp.ok && resData.success) {
+                                Toast.show(resData.message || "导入成功", "success");
+                                Modal.close();
+                                // 自动切换或刷新当前公众号
+                                const targetFid = resData.fakeid || (accSelect && accSelect.value) || currentFakeId;
+                                if (targetFid) {
+                                    switchAccount(targetFid);
+                                }
+                            } else {
+                                statusMsg.style.color = "var(--archive-danger, #e53e3e)";
+                                statusMsg.textContent = "导入失败: " + (resData.error || resData.message || "未知错误");
+                            }
+                        } catch (err) {
+                            statusMsg.style.color = "var(--archive-danger, #e53e3e)";
+                            statusMsg.textContent = "上传解析失败: " + err.message;
+                        } finally {
+                            doImportBtn.disabled = false;
+                            doImportBtn.textContent = "立即开始导入";
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    window.openImportArticlesModal = openImportModal;
+
+    // 预加载"已下载"索引（供表格徽章使用）
+    loadDownloadedIndex();
+})();

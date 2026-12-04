@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <!-- 站点图标：改用设计好的简化版 SVG（带 type 声明，浏览器优先按矢量渲染，任意尺寸都清晰） -->
+    <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+    <title>博萃 · 微信公众号文章出版归档</title>
+    <meta name="description" content="博萃 (BoCui) · 微信公众号文章出版归档工具：微信读书同步、全量历史导出、出版级排版、RSS 订阅">
+    <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
+    <link href="https://fonts.loli.net/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <noscript><link href="https://fonts.loli.net/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
+    <link rel="stylesheet" href="/css/style.css?v=20261021_25">
+    <link rel="stylesheet" href="/css/wechat-theme.css?v=20261021_25">
+    <link rel="stylesheet" href="/css/archive-theme.css?v=20261021_25">
+</head>
+<body class="wechat-theme">
+    <div id="app" class="archive-app">
+        <!-- 顶部标题栏 -->
+        <header class="archive-header">
+            <div class="archive-header-inner">
+                <div class="archive-brand">
+                    <!-- 品牌图标：替换原来的渐变圆点。图形由 CSS 背景图提供（浅色/暗色自动切换），此处只是占位容器 -->
+                    <span class="archive-brand-logo" aria-hidden="true"></span>
+                    <h1 class="archive-brand-title">博萃 · 微信公众号文章出版归档</h1>
+                </div>
+                <div class="archive-header-actions">
+                    <!-- 微信读书账号卡片（主通道登录入口：显示登录态/头像，点击扫码登录或切换账号） -->
+                    <div class="archive-account-card" id="archive-account-card" title="微信读书账号：点击扫码登录 / 切换账号" style="cursor:pointer;">
+                        <img class="archive-account-avatar" src="" alt="avatar" id="archive-account-avatar">
+                        <div class="archive-account-info">
+                            <div class="archive-account-name" id="archive-account-name">微信读书</div>
+                            <div class="archive-account-status" id="archive-account-status">检测中...</div>
+                        </div>
+                    </div>
+                    <!-- MMTLS 直连卡已移除（2026-10-21 按用户要求下线该通道，仅保留微信读书） -->
+                    <!-- 软件激活授权按钮 -->
+                    <button class="archive-header-btn" id="archive-license-btn" title="软件授权激活">
+                        <span id="archive-license-icon">🔑</span>
+                        <span id="archive-license-text">软件激活</span>
+                    </button>
+                    <!-- GitHub -->
+                    <!-- GitHub：指向本项目自己的仓库（WeChat-Publisher） -->
+                    <a class="archive-header-btn" href="https://github.com/yibeigen/WeChat-Publisher" target="_blank" title="GitHub">
+                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12c0 4.42 2.87 8.17 6.84 9.49.5.09.68-.22.68-.48 0-.24-.01-1.04-.01-1.89-2.78.62-3.37-1.19-3.37-1.19-.45-1.15-1.11-1.46-1.11-1.46-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02.8-.22 1.65-.33 2.5-.33.85 0 1.7.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85 0 1.34-.01 2.42-.01 2.75 0 .27.18.58.69.48A10.02 10.02 0 0 0 22 12c0-5.52-4.48-10-10-10z"/></svg>
+                        <span>GitHub</span>
+                    </a>
+                    <!-- 主题切换 -->
+                    <button class="archive-header-btn archive-theme-btn" id="archive-theme-btn" title="切换深浅主题">
+                        <svg class="theme-icon-light" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+                        <svg class="theme-icon-dark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- 顶部导航 Tab -->
+        <nav class="archive-tabs">
+            <div class="archive-tabs-inner">
+                <a href="#accounts" class="archive-tab active" data-page="accounts">公众号管理</a>
+                <a href="#articles" class="archive-tab" data-page="articles">文章下载</a>
+                <a href="#rss" class="archive-tab" data-page="rss">RSS 订阅</a>
+                <a href="#about" class="archive-tab" data-page="about">关于</a>
+            </div>
+        </nav>
+
+        <!-- 页面内容区 -->
+        <main class="archive-main">
+            <div class="archive-main-inner" id="page-container">
+                <div class="loading-screen">
+                    <div class="spinner"></div>
+                    <p>加载中...</p>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- 登录弹窗 -->
+    <div class="modal-overlay" id="login-modal-overlay">
+        <div class="modal-dialog" id="login-modal-dialog"></div>
+    </div>
+
+    <!-- Toast 容器 -->
+    <div class="toast-container" id="toast-container"></div>
+
+    <!-- 模态框容器 -->
+    <div class="modal-overlay" id="modal-overlay">
+        <div class="modal-dialog" id="modal-dialog"></div>
+    </div>
+
+    <!-- 公共工具 JS -->
+    <script src="/js/utils/toast.js?v=20261021_25"></script>
+    <script src="/js/utils/modal.js?v=20261021_25"></script>
+    <script src="/js/utils/license.js?v=20261021_25"></script>
+    <script src="/js/api.js?v=20261021_25"></script>
+
+    <!-- 微信公众号核心页面组件 -->
+    <script src="/js/components/accounts.js?v=20261021_25"></script>
+    <script src="/js/components/articles.js?v=20261021_25"></script>
+    <script src="/js/components/rss.js?v=20261021_25"></script>
+    <script src="/js/components/about.js?v=20261021_25"></script>
+
+    <script src="/js/router.js?v=20261021_25"></script>
+    <script src="/js/app.js?v=20261021_25"></script>
+</body>
+</html>

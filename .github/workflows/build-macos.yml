@@ -1,0 +1,110 @@
+name: 构建 macOS 版
+
+# 触发方式：
+#   1) 手动触发（仓库 Actions 页面 → 选择本工作流 → Run workflow）：
+#      只产出可下载的构建产物，适合先验证能否打包成功；
+#   2) 推送 v 开头的 tag（例如 v1.0.2）：
+#      两个架构都构建成功后，自动把 zip / dmg 附加到对应的 GitHub Release。
+on:
+  workflow_dispatch:
+  # 推送到 main 分支时自动构建一次，省去手动点 Run workflow 的步骤
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+# 发布 Release 需要写权限
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 构建 ${{ matrix.arch }}
+    strategy:
+      fail-fast: false   # 一个架构失败不影响另一个架构继续构建
+      matrix:
+        include:
+          # Apple Silicon（M1/M2/M3/M4）原生运行器
+          - runner: macos-15
+            arch: arm64
+          # Intel 芯片运行器（macos-13 已下线，改用 macos-15-intel）
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 检查源码完整性
+        shell: bash
+        run: |
+          # 本仓库的 .gitignore 默认忽略 app.py / backend / frontend 等源码，
+          # 如果忘记强制提交，PyInstaller 会报一堆难以理解的错误。
+          # 这里提前检查并给出明确提示。
+          missing=0
+          for p in app.py backend frontend; do
+            if [ ! -e "$p" ]; then
+              echo "缺少必要文件或目录: $p"
+              missing=1
+            fi
+          done
+          if [ "$missing" = "1" ]; then
+            echo "请先把源码强制加入仓库（git add -f app.py backend frontend），再触发构建。"
+            exit 1
+          fi
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        env:
+          # 只安装 playwright 的 Python 包，不下载它自带的 Chromium（几百 MB），
+          # 程序运行时会改用系统安装的 Chrome / Edge。
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install flask flask-cors requests python-docx beautifulsoup4 markdownify Pillow openpyxl cryptography playwright pyinstaller
+
+      - name: 打包 .app / zip / dmg
+        run: python build_release_mac.py
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeChat-Publisher-macOS-Lite-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.dmg
+            dist/使用说明-Mac.txt
+          if-no-files-found: error
+
+  release:
+    name: 发布到 GitHub Release
+    needs: build
+    # 只有推送 tag 时才发布；手动触发只保留 Artifacts 供下载
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 附加到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          # 默认发布到当前仓库。
+          # 如果源码放在私有仓库构建、但更新包要发布到公开仓库：
+          #   仓库 Settings → Variables 新增 RELEASE_REPOSITORY=yibeigen/WeChat-Publisher
+          #   仓库 Settings → Secrets  新增 RELEASE_TOKEN（对该公开仓库有 contents:write 的 PAT）
+          repository: ${{ vars.RELEASE_REPOSITORY || github.repository }}
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          files: |
+            artifacts/*.zip
+            artifacts/*.dmg
+          fail_on_unmatched_files: true

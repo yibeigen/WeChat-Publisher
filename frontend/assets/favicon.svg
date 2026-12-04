@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="64" height="64" role="img" aria-label="微信公众号文章出版归档">
+  <title>微信公众号文章出版归档</title>
+
+  <!--
+    favicon 专用简化版（16 / 32px 使用）
+    相比主版的取舍：
+    · 气泡内的两条横线 -> 去掉（16px 下必然糊成一团，去掉反而更干净）
+    · 纸张正文线由 3 条减为 2 条，并把线加粗（stroke 12 -> 16），
+      因为小尺寸下细线会灰掉，"粗短两行"比"细长三行"更容易被认出是文档
+    · 气泡描边由 8 加粗到 12，保证 16px 时蓝纸与绿气泡之间仍有可见的分隔
+    完整版见同目录 logo.svg
+  -->
+
+  <!-- 纸张主体 -->
+  <path d="M60 26 H134 L180 72 V174 Q180 200 154 200 H60 Q34 200 34 174 V52 Q34 26 60 26 Z"
+        fill="#2563EB"/>
+
+  <!-- 折角 -->
+  <path d="M134 26 L180 72 L134 72 Z" fill="#60A5FA"/>
+
+  <!-- 正文线：两条粗线 -->
+  <g stroke="#FFFFFF" stroke-width="16" stroke-linecap="round">
+    <path d="M62 88 H160"/>
+    <path d="M62 126 H118"/>
+  </g>
+
+  <!-- 对话气泡：无内部文字线，描边加粗 -->
+  <path d="M170 144 H216 Q238 144 238 166 V188 Q238 210 216 210 H208 L190 232 L186 210 H170 Q148 210 148 188 V166 Q148 144 170 144 Z"
+        fill="#07C160" stroke="#FFFFFF" stroke-width="12" stroke-linejoin="round"/>
+</svg>

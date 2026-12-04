@@ -39,16 +39,19 @@ venv*/
 # Local architecture-analysis graph
 graphify-out/
 
-# Private source code & architecture specs (公测阶段源码本地保护，待架构全面稳固后开放)
-app.py
-build_release.py
-启动.bat
-requirements.txt
-backend/
-frontend/
-tests/
-*.spec
+# 微信客户端抓包通道（自签 CA + MITM 代理 + 流量嗅探），不公开
+backend/wechat_client/
+
+# 内部架构文档与架构图，不公开（docs/screenshots 截图已公开）
 docs/ARCHITECTURE.md
 docs/微信侧通道开发文档.md
 docs/账号池设计文档.md
 docs/diagrams/
+
+# 历史代码备份与本地临时文件
+backup/
+.box-agent/
+_verify_channels.py
+操作文件.md
+公众号导出.docx
+wechat-mmtls-driver.exe.tobedeleted

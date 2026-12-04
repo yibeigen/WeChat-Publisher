@@ -1,0 +1,45 @@
+<!--
+  微信公众号文章出版归档 —— 横向组合版 Logo（图标 + 文字）
+  用途：适合放在页面顶部标题栏、README 头部、关于页等「有横向空间」的位置。
+  说明：
+    1. 左侧图标直接复用 logo.svg 的 256×256 坐标系路径，通过 transform 缩放平移摆放，保证与主图标完全一致；
+    2. 右侧两行文字：主标题（中文产品名）+ 副标题（英文标识，用于视觉平衡）；
+    3. 文字使用系统字体族（PingFang SC / Microsoft YaHei 等），避免依赖外部字体导致排版跳变。
+  注意：使用 <text> 会依赖终端字体，若需要 100% 像素一致（例如印刷），建议后续转成路径。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 200" width="900" height="200" role="img" aria-label="微信公众号文章出版归档">
+  <title>微信公众号文章出版归档</title>
+
+  <!-- ===== 图标区域：复用主图标的 256 坐标系，缩放 0.61 倍后平移到 (28,22) ===== -->
+  <g transform="translate(28 22) scale(0.61)">
+    <!-- 折角纸张主体：深蓝 #2563EB，隐喻「文档 / 归档」 -->
+    <path d="M60 26 H134 L180 72 V174 Q180 200 154 200 H60 Q34 200 34 174 V52 Q34 26 60 26 Z"
+          fill="#2563EB"/>
+    <!-- 折角高光：浅蓝 #60A5FA，让「纸张翻折」的立体感被一眼看懂 -->
+    <path d="M134 26 L180 72 L134 72 Z" fill="#60A5FA"/>
+    <!-- 纸张正文占位线：白色，象征文章段落 -->
+    <g stroke="#FFFFFF" stroke-width="12" stroke-linecap="round">
+      <path d="M60 78 H156"/>
+      <path d="M60 110 H156"/>
+      <path d="M60 142 H118"/>
+    </g>
+    <!-- 对话气泡：微信绿 #07C160 + 深色描边（锁版为浅色背景，所以用白描边做分隔） -->
+    <path d="M170 144 H216 Q238 144 238 166 V188 Q238 210 216 210 H208 L190 232 L186 210 H170 Q148 210 148 188 V166 Q148 144 170 144 Z"
+          fill="#07C160" stroke="#FFFFFF" stroke-width="8" stroke-linejoin="round"/>
+    <!-- 气泡内文字线：白色 -->
+    <g stroke="#FFFFFF" stroke-width="10" stroke-linecap="round">
+      <path d="M172 172 H214"/>
+      <path d="M172 192 H196"/>
+    </g>
+  </g>
+
+  <!-- ===== 文字区域：主标题（中文产品名）===== -->
+  <text x="216" y="100"
+        font-family="'PingFang SC','Microsoft YaHei','Hiragino Sans GB','Noto Sans SC',sans-serif"
+        font-size="54" font-weight="700" fill="#1F2937">微信公众号文章出版归档</text>
+
+  <!-- ===== 文字区域：副标题（英文标识，增加呼吸感与专业度）===== -->
+  <text x="218" y="142"
+        font-family="Inter,'Segoe UI',Roboto,sans-serif"
+        font-size="20" font-weight="500" letter-spacing="3" fill="#6B7280">WECHAT ARTICLE ARCHIVER</text>
+</svg>

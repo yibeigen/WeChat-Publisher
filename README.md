@@ -9,6 +9,7 @@
 <p align="center">
   <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/Windows-v1.0.2%20安装版%20%2F%20绿色版-07c160?style=flat-square" alt="Release"></a>
   <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/macOS-v1.0.2%20Apple%20Silicon%20%2F%20Intel-09090b?style=flat-square&logo=apple&logoColor=white" alt="macOS Release"></a>
+  <a href="#-项目初衷与开源规划"><img src="https://img.shields.io/badge/开源-2026.12.04-07c160?style=flat-square&logo=github&logoColor=white" alt="Open Source"></a>
   <a href="#-作者与社区交流"><img src="https://img.shields.io/badge/WeChat-官方交流群-07c160?style=flat-square&logo=wechat&logoColor=white" alt="WeChat Group"></a>
   <a href="https://github.com/yibeigen/WeChat-Publisher/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-09090b?style=flat-square" alt="License"></a>
   <a href="https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343"><img src="https://img.shields.io/badge/CSDN-艺杯羹-red?style=flat-square" alt="CSDN"></a>
@@ -139,10 +140,13 @@ macOS 版的数据与配置保存在 `~/Library/Application Support/WeChat MP To
 ### 2. 拒绝黑灰产倒卖，坚持普惠分享
 由于公众号批量归档能力在微信生态中的稀缺性，目前网络上有人将类似机制打包后进行**高价售卖、付费割韭菜**。作者开发此工具的初衷非常纯粹：**将高效率的工具实实在在免费提供给所有真正需要做知识沉淀、公众号文章备份和创作归档的朋友们使用**。
 
-### 3. 公测先行，稳固后正式开源
-由于公众号文章排版解析与采集适配具有较高的复杂度和动态性，为防止核心接口技术过早被滥用或被黑灰产拿去倒卖，同时也为了集中精力对不同 Windows / macOS 环境和多端适配进行兼容性打磨：
-* **第一阶段（当前）**：向大家发布 **Windows 安装版 / 免安装便携绿色版** 与 **macOS 版（Apple Silicon / Intel 双架构）**（均可在右侧 [Releases](https://github.com/yibeigen/WeChat-Publisher/releases) 直接下载即用）。
-* **第二阶段（成熟后）**：待采集通道与系统架构在各种实际场景下全面经过检验、完全稳定成熟之后，**本项目将正式无保留开放全部源代码**！欢迎大家积极测试并提交 Issue 建议！
+### 3. 已于 2026 年 12 月 4 日正式开源
+本项目前期以公测形式发布安装包，目的是集中打磨不同 Windows / macOS 环境下的兼容性与稳定性。**2026 年 12 月 4 日，项目源代码正式全部开放**，采用 MIT 许可证。
+
+- **开箱即用**：不想折腾代码的朋友，直接前往右侧 [Releases](https://github.com/yibeigen/WeChat-Publisher/releases) 下载 **Windows 安装版 / 免安装便携绿色版** 或 **macOS 版（Apple Silicon / Intel 双架构）**。
+- **自行构建**：源码已完整公开在本仓库，`pip install -r requirements.txt` 后运行 `python app.py` 即可启动；需要自己打包可参考 `build_release.py`（Windows）与 `build_release_mac.py`（macOS）。
+
+欢迎大家自由使用、研读与二次开发，也欢迎在 Issues 中反馈问题或提出新功能建议！
 
 ---
 
@@ -182,6 +186,20 @@ macOS 版的数据与配置保存在 `~/Library/Application Support/WeChat MP To
 - **GitHub 主页**：[@yibeigen](https://github.com/yibeigen)
 
 欢迎各位在 Issues 中交流反馈或提出新功能建议！
+
+---
+
+## ☕ 赞助支持
+
+本项目完全免费开源，作者利用业余时间持续维护与更新。如果这个工具确实帮到了你，欢迎请作者喝杯咖啡 —— **你的每一份赞赏，都是项目继续迭代的最大动力**。
+
+<p align="center">
+  <img src="docs/screenshots/image-1.png" width="240" alt="艺杯羹的赞赏码">
+  <br>
+  <sub><b>微信扫码赞赏</b>（金额随意，心意最重要）</sub>
+</p>
+
+> 赞赏完全自愿，不影响任何功能的使用 —— 工具的所有能力对所有人永久免费开放。
 
 ---
 

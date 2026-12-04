@@ -164,7 +164,7 @@ def main():
     print("-" * 56)
     print("  👨‍💻 作者：艺杯羹 (@yibeigen)")
     print("  ⭐ GitHub：https://github.com/yibeigen/WeChat-Publisher")
-    print("  💬 微信公众号：艺杯羹（回复「文章」免费获取激活密钥）")
+    print("  💬 个人微信：peace-83　｜　公众号：艺杯羹（回复「文章」获取密钥）")
     print("-" * 56)
     print("  如果觉得好用，欢迎去 GitHub 点个 Star 支持一下 ^_^")
     print("=" * 56)

@@ -1096,6 +1096,23 @@ def _build_inlined_text(file_path: Path):
         return None
 
 
+def _finish_single_task(task_id: str, success: bool, message: str = "", extra: dict = None) -> None:
+    """收尾单篇下载任务（供 /download-one 的各分支调用；无 task_id 时静默跳过）。"""
+    if not task_id:
+        return
+    with _download_lock:
+        t = _download_tasks.get(task_id)
+        if not t:
+            return
+        t["status"] = "completed" if success else "failed"
+        t["completed"] = 1 if success else 0
+        t["failed"] = 0 if success else 1
+        t["current"] = message or ("导出完成" if success else "导出失败")
+        t["end_time"] = time.time()
+        if extra:
+            t.update(extra)
+
+
 @articles_bp.route("/download-one", methods=["POST"])
 def download_one():
     """同步下载单篇文章的指定格式文件（带本地缓存复用）。
@@ -1117,9 +1134,42 @@ def download_one():
     if image_mode not in ("thumbnail", "original", "none"):
         image_mode = None
 
+    # 【进度条支持】前端可传 task_id：后端把单篇下载的阶段进度写进任务表，
+    # 前端用同一个 /download-status/<task_id> 轮询，就能在等待同步响应期间画出真实进度条。
+    task_id = (data.get("task_id") or "").strip()
+    progress_cb = None
+    if task_id:
+        with _download_lock:
+            _download_tasks[task_id] = {
+                "status": "running",
+                "mode": "single",
+                "total": 1,
+                "completed": 0,
+                "failed": 0,
+                "current": "准备导出…",
+                "stage": "prepare",
+                "stage_done": 0,
+                "stage_total": 0,
+                "results": [],
+                "start_time": time.time(),
+            }
+
+        def progress_cb(ev):  # noqa: F811
+            with _download_lock:
+                t = _download_tasks.get(task_id)
+                if not t or t.get("status") != "running":
+                    return
+                t["stage"] = ev.get("stage") or t.get("stage")
+                t["stage_done"] = ev.get("done") or 0
+                t["stage_total"] = ev.get("total") or 0
+                if ev.get("text"):
+                    t["current"] = ev["text"]
+
     if not url:
+        _finish_single_task(task_id, False, "缺少文章链接")
         return jsonify({"error": "缺少文章链接"}), 400
     if fmt not in ("md", "html", "txt", "pdf", "docx"):
+        _finish_single_task(task_id, False, f"不支持的格式: {fmt}")
         return jsonify({"error": f"不支持的格式: {fmt}"}), 400
 
     from backend.downloader import download_single_article
@@ -1136,12 +1186,15 @@ def download_one():
             formats={fmt},
             use_cache=True,
             image_mode=image_mode,
+            progress_cb=progress_cb,
         )
     except Exception as e:
+        _finish_single_task(task_id, False, f"下载异常: {e}")
         return jsonify({"error": f"下载异常: {e}"}), 500
 
     if not result.get("success"):
         # 下载失败统一返回 502，body 里带具体原因（如"作者已删除"、"页面缺少正文"）
+        _finish_single_task(task_id, False, result.get("error") or "下载失败")
         return jsonify({
             "error": result.get("error") or "下载失败",
             "title": result.get("title") or title,
@@ -1149,12 +1202,14 @@ def download_one():
 
     file_path = (result.get("files") or {}).get(fmt)
     if not file_path:
+        _finish_single_task(task_id, False, f"文件未生成（{fmt}）")
         return jsonify({"error": f"文件未生成（{fmt}）"}), 500
 
     # 把绝对路径转成相对 download_dir 的路径，交给 /serve-file 提供浏览器下载
     try:
         rel_path = Path(file_path).resolve().relative_to(Path(download_dir_str).resolve()).as_posix()
     except ValueError:
+        _finish_single_task(task_id, False, "文件路径异常，无法提供下载")
         return jsonify({"error": "文件路径异常，无法提供下载"}), 500
 
     # 【下载被浏览器拦截修复】文件名里含半角 %（如标题"暴涨 16%"）时，
@@ -1165,13 +1220,135 @@ def download_one():
     # 【单文件带图修复】down_url 带 inline=1：/serve-file 会在回传前把 media/ 图片
     # 内嵌成 base64，这样浏览器只拿到一个文件也能正常显示图片（不内嵌就是满屏裂图），
     # 且内嵌只发生在下载响应里，不会改写磁盘上的导出文件。
+    download_url = f"/api/articles/serve-file/{encoded_rel}?inline=1"
+    _finish_single_task(task_id, True, "导出完成", {"download_url": download_url, "cached": bool(result.get("cached"))})
     return jsonify({
         "success": True,
         "title": result.get("title") or title,
         "cached": bool(result.get("cached")),
         "path": result.get("path", ""),
-        "download_url": f"/api/articles/serve-file/{encoded_rel}?inline=1",
+        "download_url": download_url,
+        "task_id": task_id,
     })
+
+
+@articles_bp.route("/export-data", methods=["POST"])
+def export_article_data():
+    """导出文章数据表（Excel + CSV），供「导出近一年文章数据」等功能使用。
+
+    请求体:
+        articles:     文章对象数组（前端已按当前排序 + 时间范围筛好，数组顺序即导出顺序）
+        account_name: 公众号名（决定输出目录与文件名前缀）
+        range_label:  时间范围文案（如"近一年"），写进文件名
+        formats:      ["xlsx", "csv"] 子集；缺省两种都出
+    返回:
+        {success, count, files: {"xlsx": 相对路径, "csv": 相对路径}, folder}
+    """
+    data = request.get_json() or {}
+    articles = data.get("articles") or []
+    account_name = (data.get("account_name") or "微信公众号").strip() or "微信公众号"
+    range_label = (data.get("range_label") or "").strip()
+    want = {f for f in (data.get("formats") or ["xlsx", "csv"]) if f in ("xlsx", "csv")}
+    if not want:
+        want = {"xlsx", "csv"}
+    if not articles:
+        return jsonify({"error": "没有可导出的文章数据"}), 400
+
+    settings = get_settings()
+    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
+    out_dir = download_dir / account_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def _safe(name: str) -> str:
+        return re.sub(r'[\\/:*?"<>|]', "_", name or "").strip() or "公众号"
+
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    label = f"_{_safe(range_label)}" if range_label else ""
+    base = f"【{_safe(account_name)}】文章数据{label}_{stamp}"
+
+    # ── 全量行数据（含所有候选列），再按"整列是否有值"自适应裁掉空列 ──
+    # 背景：微信读书通道抓到的列表通常没有阅读量/点赞/在看（微信读书接口不返回
+    # 这些互动数据），导入数据包才有。全列输出会是一排空列，观感像"导出坏了"；
+    # 这里先拼全量字段，再只保留至少有一篇文章有值的列（序号/标题/发布时间/链接/
+    # 公众号 始终保留）。
+    def _to_int(v):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 0
+
+    all_rows = []
+    for i, a in enumerate(articles, 1):
+        try:
+            ts = _to_int(a.get("update_time") or a.get("publish_time") or 0)
+        except (TypeError, ValueError):
+            ts = 0
+        pub = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts > 0 else ""
+        all_rows.append([
+            i,
+            (a.get("title") or "").strip(),
+            pub,
+            (a.get("link") or "").strip(),
+            (a.get("author") or "").strip(),
+            (a.get("digest") or "").strip(),
+            _to_int(a.get("read_num")),
+            _to_int(a.get("like_num")),
+            _to_int(a.get("looking_num")),
+            "是" if a.get("is_original") else "",
+            account_name,
+        ])
+
+    all_headers = ["序号", "标题", "发布时间", "链接", "作者", "摘要",
+                   "阅读量", "点赞量", "在看数", "原创", "公众号"]
+    col_widths = [6, 60, 18, 46, 14, 40, 10, 10, 10, 8, 18]
+    always_keep = {0, 1, 2, 3, 10}  # 序号/标题/发布时间/链接/公众号
+    keep_idx = [idx for idx in range(len(all_headers))
+                if idx in always_keep or any(r[idx] not in ("", 0, None) for r in all_rows)]
+    headers = [all_headers[i] for i in keep_idx]
+    col_widths = [col_widths[i] for i in keep_idx]
+    rows = [[r[i] for i in keep_idx] for r in all_rows]
+
+    files = {}
+    if "csv" in want:
+        import csv as _csv
+        csv_path = out_dir / f"{base}.csv"
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as fh:
+            writer = _csv.writer(fh)
+            writer.writerow(headers)
+            writer.writerows(rows)
+        files["csv"] = csv_path
+
+    if "xlsx" in want:
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "文章数据"
+            ws.append(headers)
+            for cell in ws[1]:
+                cell.font = Font(bold=True)
+            for row in rows:
+                ws.append(row)
+            ws.freeze_panes = "A2"
+            for idx, width in enumerate(col_widths, 1):
+                ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = width
+            xlsx_path = out_dir / f"{base}.xlsx"
+            wb.save(xlsx_path)
+            files["xlsx"] = xlsx_path
+        except Exception as e:
+            logger.warning("[export-data] xlsx 生成失败: %s", e)
+            if not files:
+                return jsonify({"error": f"生成 Excel 失败：{e}"}), 500
+
+    rel = {}
+    for fmt_key, abs_path in files.items():
+        try:
+            rel[fmt_key] = abs_path.resolve().relative_to(download_dir.resolve()).as_posix()
+        except ValueError:
+            continue
+    return jsonify({"success": True, "count": len(rows), "files": rel,
+                    "columns": headers, "folder": str(out_dir)})
 
 
 @articles_bp.route("/download-range", methods=["POST"])
@@ -2174,6 +2351,162 @@ def serve_file(filepath):
         return f"Error serving file: {str(e)}", 500
 
 
+def _locate_zip_target(account: str, sub: str = ""):
+    """定位 ZIP 打包目标。
+
+    :return: 成功 (download_dir, export_folder, target, None)；
+             失败 (None, None, None, (错误文案, HTTP 状态码))。
+    """
+    settings = get_settings()
+    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR)).resolve()
+    acc_dir = download_dir / account
+
+    # 文件夹按"仅日期"命名，同一天多次导出会复用同名文件夹，
+    # 所以取修改时间最新的那个，保证打包的就是本次刚生成的内容
+    folders = [p for p in acc_dir.glob(f"【{account}】文章合集_*") if p.is_dir()] if acc_dir.is_dir() else []
+    if not folders:
+        return None, None, None, ("尚未找到该公众号的导出文件夹", 404)
+    export_folder = max(folders, key=lambda p: p.stat().st_mtime).resolve()
+
+    target = (export_folder / sub).resolve() if sub else export_folder.resolve()
+
+    # 安全校验：目标必须落在 download_dir 内，防止 ../ 之类目录穿越
+    if target != download_dir and download_dir not in target.parents:
+        return None, None, None, ("非法路径", 403)
+    if not target.exists():
+        return None, None, None, ("要打包的内容不存在", 404)
+    return download_dir, export_folder, target, None
+
+
+def _iter_zip_entries(target: Path, export_folder: Path):
+    """按打包顺序产出 (磁盘路径, ZIP 内归档名)。"""
+    if target.is_dir():
+        # 整个导出文件夹：以父目录为基准，ZIP 顶层就是"【作者】文章合集_日期"；
+        # 只打包子目录时以导出文件夹为基准，让 images/ 与子目录同级、相对引用可解析
+        base = export_folder.parent if target == export_folder else export_folder
+        for root, _dirs, fnames in os.walk(target):
+            for fn in fnames:
+                full = Path(root) / fn
+                yield full, full.relative_to(base).as_posix()
+        if target != export_folder:
+            # 【裂图修复】只打包子目录时必须连带共享 images/，否则解压后 ../images 不存在
+            images_dir = export_folder / "images"
+            if images_dir.is_dir():
+                for root, _dirs, fnames in os.walk(images_dir):
+                    for fn in fnames:
+                        full = Path(root) / fn
+                        yield full, full.relative_to(export_folder).as_posix()
+    else:
+        yield target, target.name
+
+
+def _build_zip(target: Path, export_folder: Path, zip_path: Path, progress_cb=None) -> int:
+    """把 target 打成 zip_path；progress_cb 用于汇报文件数/字节数进度。返回文件总数。"""
+    import zipfile
+    entries = list(_iter_zip_entries(target, export_folder))
+    total = len(entries)
+    bytes_total = 0
+    for full, _arc in entries:
+        try:
+            bytes_total += full.stat().st_size
+        except OSError:
+            pass
+
+    def _report(done: int, bytes_done: int, text: str) -> None:
+        if not progress_cb:
+            return
+        try:
+            progress_cb({"stage": "zip", "done": done, "total": total,
+                         "bytes_done": bytes_done, "bytes_total": bytes_total, "text": text})
+        except Exception:
+            pass
+
+    _report(0, 0, f"正在打包 0/{total} 个文件")
+    bytes_done = 0
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i, (full, arc) in enumerate(entries, 1):
+            zf.write(full, arc)
+            try:
+                bytes_done += full.stat().st_size
+            except OSError:
+                pass
+            _report(i, bytes_done, f"正在打包 {i}/{total} 个文件")
+    return total
+
+
+@articles_bp.route("/zip-start", methods=["POST"])
+def zip_start():
+    """后台把导出文件夹（或其子目录）打成 ZIP，进度写进任务表供前端画进度条。
+
+    请求体: {account, sub}；返回 {task_id, zip_name}
+    打包完成后前端用 /download-zip?account=..&sub=..&prepared=<zip_name> 直接取包。
+    """
+    data = request.get_json() or {}
+    account = (data.get("account") or "").strip()
+    sub = (data.get("sub") or "").strip()
+    if not account:
+        return jsonify({"error": "缺少 account 参数"}), 400
+
+    download_dir, export_folder, target, err = _locate_zip_target(account, sub)
+    if err:
+        return jsonify({"error": err[0]}), err[1]
+
+    zip_dir = download_dir / "_zips"
+    zip_dir.mkdir(parents=True, exist_ok=True)
+    zip_name = f"{target.name}.zip"
+    task_id = f"zip_{int(time.time() * 1000)}"
+    with _download_lock:
+        _download_tasks[task_id] = {
+            "status": "running",
+            "mode": "zip",
+            "total": 0,
+            "completed": 0,
+            "failed": 0,
+            "current": "正在统计要打包的文件…",
+            "stage": "zip",
+            "stage_done": 0,
+            "stage_total": 0,
+            "bytes_done": 0,
+            "bytes_total": 0,
+            "zip_name": zip_name,
+            "results": [],
+            "start_time": time.time(),
+        }
+
+    def _run():
+        try:
+            def _cb(ev):
+                with _download_lock:
+                    t = _download_tasks.get(task_id)
+                    if not t or t.get("status") != "running":
+                        return
+                    t["stage_done"] = ev.get("done") or 0
+                    t["stage_total"] = ev.get("total") or 0
+                    t["total"] = ev.get("total") or 0
+                    t["bytes_done"] = ev.get("bytes_done") or 0
+                    t["bytes_total"] = ev.get("bytes_total") or 0
+                    if ev.get("text"):
+                        t["current"] = ev["text"]
+
+            _build_zip(target, export_folder, zip_dir / zip_name, progress_cb=_cb)
+            with _download_lock:
+                t = _download_tasks[task_id]
+                t["status"] = "completed"
+                t["current"] = "打包完成，正在开始下载"
+                t["end_time"] = time.time()
+        except Exception as e:
+            with _download_lock:
+                t = _download_tasks.get(task_id) or {}
+                t["status"] = "failed"
+                t["current"] = f"打包失败：{e}"
+                t["stop_reason"] = str(e)
+                t["end_time"] = time.time()
+                _download_tasks[task_id] = t
+
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({"task_id": task_id, "zip_name": zip_name})
+
+
 @articles_bp.route("/download-zip", methods=["GET"])
 def download_zip():
     """把导出文件夹（或其某个子目录）打包成 ZIP 下载。
@@ -2186,72 +2519,40 @@ def download_zip():
         account: 公众号名；导出文件夹位于 download_dir/{account}/ 下
         sub:     相对导出文件夹的子路径；留空表示打包整个导出文件夹
     """
-    import zipfile
     from flask import send_file
 
     account = (request.args.get("account") or "").strip()
     sub = (request.args.get("sub") or "").strip()
+    prepared = (request.args.get("prepared") or "").strip()
     if not account:
         return jsonify({"error": "缺少 account 参数"}), 400
 
     settings = get_settings()
     download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR)).resolve()
-    acc_dir = download_dir / account
+    zip_dir = download_dir / "_zips"
+    zip_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1) 定位该账号下最新的导出文件夹
-    #    （文件夹按"仅日期"命名，同一天多次导出会复用同名文件夹，
-    #     所以取修改时间最新的那个，保证打包的就是本次刚生成的内容）
-    folders = [p for p in acc_dir.glob(f"【{account}】文章合集_*") if p.is_dir()] if acc_dir.is_dir() else []
-    if not folders:
-        return jsonify({"error": "尚未找到该公众号的导出文件夹"}), 404
-    export_folder = max(folders, key=lambda p: p.stat().st_mtime).resolve()
+    # 【进度条支持】prepared=<zip 文件名>：/zip-start 已在后台打好包，这里直接回传，
+    # 既不重复打包，也保证前端进度条走完后拿到的就是同一个包。
+    if prepared:
+        if "/" in prepared or "\\" in prepared or not prepared.endswith(".zip"):
+            return jsonify({"error": "非法的压缩包名"}), 400
+        zip_path = (zip_dir / prepared).resolve()
+        if zip_path.parent != zip_dir.resolve() or not zip_path.is_file():
+            return jsonify({"error": "压缩包不存在或已过期，请重新打包"}), 404
+        return send_file(zip_path, mimetype="application/zip", as_attachment=True, download_name=prepared)
 
-    # 2) 算出真正要打包的目标：整个导出文件夹，或指定的子目录
-    target = (export_folder / sub).resolve() if sub else export_folder.resolve()
-
-    # 3) 安全校验：目标必须落在 download_dir 内，防止 ../ 之类目录穿越
-    if target != download_dir and download_dir not in target.parents:
-        return jsonify({"error": "非法路径"}), 403
-    if not target.exists():
-        return jsonify({"error": "要打包的内容不存在"}), 404
+    # 1) 定位该账号下最新的导出文件夹 + 2) 目标（整个导出文件夹或指定子目录）+ 3) 安全校验
+    download_dir, export_folder, target, err = _locate_zip_target(account, sub)
+    if err:
+        return jsonify({"error": err[0]}), err[1]
 
     # 4) 在 download_dir/_zips/ 下生成压缩包
     #    放在 download_dir 根下而不是导出文件夹里，这样打"整个导出文件夹"时
     #    不会把压缩包自己再压进去（避免自我嵌套/体积翻倍）
-    zip_dir = download_dir / "_zips"
-    zip_dir.mkdir(parents=True, exist_ok=True)
     zip_name = f"{target.name}.zip"
     try:
-        with zipfile.ZipFile(zip_dir / zip_name, "w", zipfile.ZIP_DEFLATED) as zf:
-            if target.is_dir():
-                if target == export_folder:
-                    # 整个导出文件夹：以导出文件夹的父目录为基准，
-                    # ZIP 顶层就是"【作者】文章合集_日期"，images/ 本来就在里面
-                    base = export_folder.parent
-                    for root, _dirs, fnames in os.walk(target):
-                        for fn in fnames:
-                            full = Path(root) / fn
-                            zf.write(full, full.relative_to(base).as_posix())
-                else:
-                    # 【裂图修复】只打包某个子目录（如 单篇独立文章_HTML / 合并总文档）时，
-                    # 必须连带导出文件夹下的共享 images/ 一起压进去。
-                    # 原因：这些文档正文里引用的是 ../images/art_N_img_M.jpg，
-                    # 图片统一存放在导出文件夹的 images/ 里；若只压目标子目录，
-                    # 解压后 ../images 不存在 → 打开就是满屏裂图。
-                    # 这里以"导出文件夹"为基准命名，使 ZIP 内保持
-                    # "单篇独立文章_X/..." 与 "images/..." 处于同一层级，相对引用得以解析。
-                    for root, _dirs, fnames in os.walk(target):
-                        for fn in fnames:
-                            full = Path(root) / fn
-                            zf.write(full, full.relative_to(export_folder).as_posix())
-                    images_dir = export_folder / "images"
-                    if images_dir.is_dir():
-                        for root, _dirs, fnames in os.walk(images_dir):
-                            for fn in fnames:
-                                full = Path(root) / fn
-                                zf.write(full, full.relative_to(export_folder).as_posix())
-            else:
-                zf.write(target, target.name)
+        _build_zip(target, export_folder, zip_dir / zip_name)
     except Exception as e:
         return jsonify({"error": f"打包失败: {str(e)}"}), 500
 

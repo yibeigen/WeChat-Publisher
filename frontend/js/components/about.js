@@ -18,7 +18,7 @@
         wechat: "peace-83",              // 微信号
         qq: "3057454077",                // QQ 号
         account: "艺杯羹",                // 公众号名称
-        site: "https://yibeigen.pages.dev/",
+        site: "https://yibeigen.cn/",
         csdn: "https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343",
         // 二维码素材：均由作者设计好的成品图，图内自带说明文字
         qrAccount: "assets/wechat_qr.png",   // 宽幅横幅：左侧二维码 + 右侧「微信搜一搜 艺杯羹」
@@ -168,7 +168,7 @@
                     ${contactRow("QQ", AUTHOR.qq, copyBtn(AUTHOR.qq, "QQ 号"))}
                     ${contactRow("公众号", AUTHOR.account, `<span style="flex-shrink:0;font-size:12px;color:${TEXT_SUB};">搜一搜或扫码</span>`)}
                     ${contactRow("CSDN 博客", "博主 CSDN 主页", linkBtn(AUTHOR.csdn))}
-                    ${contactRow("个人站点", "yibeigen.pages.dev", linkBtn(AUTHOR.site), true)}
+                    ${contactRow("个人站点", "yibeigen.cn", linkBtn(AUTHOR.site), true)}
                 </div>
 
                 <!-- 二维码：两张图放进等宽等高的方卡里，视觉上保持一致 -->

@@ -252,7 +252,7 @@ def write_readme(dist_dir: Path) -> Path:
 - CSDN 博客：https://blog.csdn.net/qq_46987323
 - GitHub 仓库：https://github.com/yibeigen/WeChat-Publisher
 - 微信公众号：艺杯羹（微信搜一搜「艺杯羹」）
-- 个人主页：https://yibeigen.pages.dev/
+- 个人站点：https://yibeigen.cn/
 
 【安装步骤】
 1. 双击打开 dmg 镜像，把「WeChat-Publisher.app」拖进「应用程序」文件夹。

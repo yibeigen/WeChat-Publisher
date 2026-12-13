@@ -8,7 +8,8 @@
  *     通道说明（2026-10-21 起仅保留微信读书通道）：
  *       · 通过右上角扫码登录微信读书后，可拉取该公众号在微信读书中收录的历史文章；
  *       · 微信读书没收录的更早文章，可通过「导入数据包」补充本地历史档案。
- *  3. 移除「按时间范围导出」（低频功能，界面更聚焦）
+ *  3. 「导出数据」：按时间范围（近一年/近半年/自定义）导出文章数据表 Excel/CSV，
+ *     也可把该范围内的文章一键送进批量导出（全文合集）
  *  4. 多格式导出：Markdown / HTML / 纯文本 / PDF 多选 chips + 配图模式 + 批量导出
  *  5. 单篇多格式下载：每行 MD / HTML / TXT / 原文 按钮，带本地缓存复用（重复下载秒回）
  *  6. 本地即时搜索：数据全量在内存，搜索框输入即过滤，不再请求后端
@@ -244,6 +245,7 @@
                         <button id="export-selected-btn" class="archive-btn archive-btn-primary archive-btn-sm" disabled>批量导出</button>
                         <button id="export-links-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="导出所选或当前全部文章的微信推文链接（支持复制与下载 TXT）">导出链接</button>
                         <button id="export-title-links-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="导出所选或当前全部文章的标题与对应链接（支持复制与下载 TXT）">导出标题+链接</button>
+                        <button id="export-data-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="按时间范围（如近一年）导出文章数据表 Excel/CSV，也可一键导出该范围内的文章全文">导出数据</button>
                     </div>
                 </div>
                 <div id="article-list" class="archive-article-list"></div>
@@ -992,10 +994,14 @@
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
                 </div>
                 <h3 style="margin:0 0 10px;font-size:16px;color:var(--archive-warning,#f59e0b);">微信读书服务端触发频率限流</h3>
-                <p style="max-width:600px;margin:0 auto 8px;font-size:13px;line-height:1.9;color:var(--archive-text-secondary);">${escapeHtml(msg)}</p>
-                <p style="max-width:600px;margin:0 auto 18px;font-size:12px;line-height:1.8;color:var(--archive-text-secondary);">
-                    说明：账号本身是有效的，这是微信读书按请求频次计数的服务端限流；本地倒计时只是保护性节流，<b style="color:var(--archive-text);">不代表服务端已经解除限流</b>，服务端窗口通常更长。
-                </p>
+                <p style="max-width:640px;margin:0 auto 12px;font-size:13px;line-height:1.9;color:var(--archive-text-secondary);">${escapeHtml(msg)}</p>
+                <div style="max-width:640px;margin:0 auto 16px;text-align:left;background:var(--archive-bg);border:1px solid var(--archive-border);border-radius:8px;padding:12px 16px;font-size:12.5px;line-height:2;color:var(--archive-text-secondary);">
+                    <div style="font-weight:700;color:var(--archive-text);margin-bottom:4px;">按顺序排查（多数问题在前两步就能解决）：</div>
+                    <div><b style="color:var(--archive-text);">① 先区分是"没激活"还是"真限流"：</b>报错里含「安全激活 / -2041」→ 是账号没激活，在<b style="color:var(--archive-text);">手机微信读书 App 里搜一个公众号、点开读一篇</b>，回来再同步即可；含「频率限流 / -2014」→ 继续往下。</div>
+                    <div><b style="color:var(--archive-text);">② 点一次就等它跑完：</b>同步大号需要几分钟（每页间隔 3 秒是防限流的正常节奏），中途别反复点击；中断后用「继续加载」从断点接着拉，不会重来。</div>
+                    <div><b style="color:var(--archive-text);">③ 已被限流：完全静默 30~60 分钟</b>（一次都不要点），然后只点一次。本地倒计时到点 ≠ 服务端解除。</div>
+                    <div><b style="color:var(--archive-text);">④ 换了多个号都立刻失败？</b>换手机热点试一次：热点下正常 → 是网络 IP 被限；仍失败 → 是账号被限。另外宁可用 1~2 个有阅读历史的常用号，不要堆刚注册的新号。</div>
+                </div>
                 <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
                     <button id="rate-limit-switch-account-btn" class="archive-btn archive-btn-primary" style="font-weight:700;">切换账号（扫码登录另一个微信号）</button>
                     <button id="rate-limit-retry-btn" class="archive-btn archive-btn-secondary">我已静默等待，重新同步</button>
@@ -1029,6 +1035,43 @@
         setLoadButtonState(false);
     }
 
+    /** 排序方式 → 人类可读文案（导出弹窗里告诉用户"文件按什么顺序排"） */
+    const SORT_LABELS = {
+        newest: "从新到旧",
+        oldest: "从旧到新",
+        reads: "按阅读量降序",
+        likes: "按点赞量降序"
+    };
+
+    /** 当前排序方式（与工具栏下拉保持一致；下拉不存在时回退到内存变量） */
+    function currentSortValue() {
+        const el = document.getElementById("sort-order-select");
+        return (el && el.value) || (sortOldestFirst ? "oldest" : "newest");
+    }
+
+    /**
+     * 按当前排序方式重排文章（不改动原数组）。
+     * 【导出顺序修复】表格渲染、批量导出、导出链接、数据导出全部走这里，
+     * 保证"页面上看到的顺序"与"导出文件里的顺序"完全一致。
+     */
+    function sortArticles(list) {
+        const arr = (list || []).slice();
+        const sortVal = currentSortValue();
+        if (sortVal === "oldest") {
+            arr.reverse(); // 后端给的是从新到旧，反转即从旧到新
+        } else if (sortVal === "reads") {
+            arr.sort(function (a, b) { return (b.read_num || 0) - (a.read_num || 0); });
+        } else if (sortVal === "likes") {
+            arr.sort(function (a, b) { return (b.like_num || 0) - (a.like_num || 0); });
+        }
+        return arr;
+    }
+
+    /** 全部文章按当前排序（不受搜索框影响：勾选可能包含被搜索隐藏的文章） */
+    function orderedArticles() {
+        return sortArticles(allArticles);
+    }
+
     function filteredArticles() {
         const kw = (document.getElementById("article-keyword")?.value || "").trim().toLowerCase();
         let list = allArticles;
@@ -1037,15 +1080,7 @@
                 return (a.title || "").toLowerCase().includes(kw);
             });
         }
-        const sortVal = document.getElementById("sort-order-select")?.value || (sortOldestFirst ? "oldest" : "newest");
-        if (sortVal === "oldest") {
-            list = list.slice().reverse();
-        } else if (sortVal === "reads") {
-            list = list.slice().sort(function (a, b) { return (b.read_num || 0) - (a.read_num || 0); });
-        } else if (sortVal === "likes") {
-            list = list.slice().sort(function (a, b) { return (b.like_num || 0) - (a.like_num || 0); });
-        }
-        return list;
+        return sortArticles(list);
     }
 
     /**
@@ -1055,7 +1090,7 @@
     function renderTable(appendOnly) {
         const listEl = document.getElementById("article-list");
         const kw = (document.getElementById("article-keyword")?.value || "").trim();
-        const sortVal = document.getElementById("sort-order-select")?.value || "newest";
+        const sortVal = currentSortValue();
         // 非默认从新到旧、或有搜索词时必须全量重渲染
         if (!appendOnly || kw || sortVal !== "newest") {
             const list = (kw || sortVal !== "newest") ? filteredArticles() : allArticles;
@@ -1200,6 +1235,19 @@
         btn.textContent = "…";
         singleDownloading = true;
 
+        // 【进度条】后端在同步响应期间把阶段进度（抓正文/下图片/生成格式）写进任务表，
+        // 这里并发轮询同一个 task_id，等待期间就能画出真实进度条。
+        const taskId = "single_" + Date.now() + "_" + Math.floor(Math.random() * 10000);
+        const prog = openMiniProgress(`单篇导出 ${format.toUpperCase()}：${article.title || "文章"}`);
+        const pollTimer = setInterval(async function () {
+            try {
+                const { ok, data } = await fetchJSON(`/api/articles/download-status/${taskId}`);
+                if (!ok || !data || data.error) return;
+                if (data.current) prog.setText(data.current);
+                prog.setPercent(singleStagePercent(data));
+            } catch (e) { /* 轮询失败不影响导出本身 */ }
+        }, 300);
+
         try {
             const { ok, data } = await postJSON("/api/articles/download-one", {
                 url: article.link,
@@ -1208,16 +1256,23 @@
                 format: format,
                 account_name: currentAccountName,
                 // 单篇下载同样遵循当前配图模式选择
-                image_mode: document.getElementById("image-mode").value
+                image_mode: document.getElementById("image-mode").value,
+                task_id: taskId
             });
 
             if (!ok) {
+                prog.fail(data.error || "下载失败");
                 showToast(data.error || "下载失败", "error");
                 return;
             }
 
-            // 用隐藏 <a download> 触发浏览器下载（同源文件，download 属性生效）
-            triggerBrowserDownload(data.download_url, data.title);
+            // 文件已生成：带进度地拉回本地（流式读取，实时显示已收字节）
+            prog.setText("文件已生成，正在下载到本地…");
+            prog.setPercent(96);
+            await downloadWithProgress(data.download_url, data.title, function (received, total) {
+                if (total) prog.setPercent(96 + 4 * Math.min(1, received / total));
+            });
+            prog.finish(data.cached ? "缓存命中，已完成" : "导出完成");
             showToast((data.cached ? "缓存命中，" : "") + `「${data.title}」${format.toUpperCase()} 下载已开始`, "success");
 
             // 标记"已下载"徽章
@@ -1231,8 +1286,10 @@
                 titleCell.appendChild(badge);
             }
         } catch (err) {
+            prog.fail("下载异常：" + (err.message || err));
             showToast("下载异常：" + (err.message || err), "error");
         } finally {
+            clearInterval(pollTimer);
             singleDownloading = false;
             btn.disabled = false;
             btn.textContent = oldText;
@@ -1246,6 +1303,230 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
+    }
+
+    /* ================= 通用轻量进度条（单篇下载 / ZIP 打包下载 / 数据导出共用） ================= */
+
+    const MINI_PROGRESS_ID = "mini-progress-card";
+    let miniProgressTimer = null;
+    let miniProgressToken = 0;
+
+    function formatBytes(n) {
+        const v = Number(n) || 0;
+        if (v < 1024) return v + " B";
+        if (v < 1024 * 1024) return (v / 1024).toFixed(1) + " KB";
+        if (v < 1024 * 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + " MB";
+        return (v / 1024 / 1024 / 1024).toFixed(2) + " GB";
+    }
+
+    function ensureMiniProgressCard() {
+        let card = document.getElementById(MINI_PROGRESS_ID);
+        if (card) return card;
+        card = document.createElement("div");
+        card.id = MINI_PROGRESS_ID;
+        card.style.cssText = [
+            "position:fixed", "left:22px", "bottom:22px", "z-index:9001",
+            "width:400px", "max-width:calc(100vw - 44px)", "padding:12px 14px",
+            "border-radius:12px", "background:var(--archive-card-bg, #ffffff)",
+            "border:1px solid var(--archive-border, #e5e7eb)",
+            "box-shadow:0 12px 32px rgba(0,0,0,.18)", "font-size:12.5px", "display:none"
+        ].join(";");
+        card.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                <span id="mp-title" style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+                <span style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                    <span id="mp-timer" style="font-variant-numeric:tabular-nums;color:var(--archive-text-secondary);">00:00</span>
+                    <button id="mp-close" class="archive-btn archive-btn-secondary archive-btn-sm" style="padding:2px 8px;">关闭</button>
+                </span>
+            </div>
+            <div style="height:8px;border-radius:5px;background:var(--archive-bg,#f1f5f9);border:1px solid var(--archive-border,#e5e7eb);overflow:hidden;">
+                <div id="mp-bar" style="height:100%;width:0%;background:var(--archive-primary,#2563eb);transition:width .3s ease;"></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px;">
+                <span id="mp-text" style="color:var(--archive-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">准备中…</span>
+                <b id="mp-percent" style="font-variant-numeric:tabular-nums;color:var(--archive-success,#10b981);">0%</b>
+            </div>`;
+        document.body.appendChild(card);
+        card.querySelector("#mp-close").addEventListener("click", function () {
+            card.style.display = "none";
+        });
+        return card;
+    }
+
+    /**
+     * 打开左下角轻量进度条（与右下角批量导出面板互不遮挡）。
+     * @returns {{setText:Function,setPercent:Function,finish:Function,fail:Function,close:Function}}
+     */
+    function openMiniProgress(title) {
+        const card = ensureMiniProgressCard();
+        const titleEl = card.querySelector("#mp-title");
+        const timerEl = card.querySelector("#mp-timer");
+        const barEl = card.querySelector("#mp-bar");
+        const textEl = card.querySelector("#mp-text");
+        const pctEl = card.querySelector("#mp-percent");
+        const startTs = Date.now();
+        const token = ++miniProgressToken;
+
+        const tick = function () {
+            const sec = Math.floor((Date.now() - startTs) / 1000);
+            timerEl.textContent = String(Math.floor(sec / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0");
+        };
+
+        card.style.display = "block";
+        titleEl.textContent = title || "正在处理…";
+        textEl.textContent = "准备中…";
+        barEl.style.width = "0%";
+        barEl.style.background = "var(--archive-primary, #2563eb)";
+        pctEl.textContent = "0%";
+        if (miniProgressTimer) clearInterval(miniProgressTimer);
+        miniProgressTimer = setInterval(tick, 500);
+        tick();
+
+        const alive = function () { return token === miniProgressToken; };
+        const stopTimer = function () {
+            if (miniProgressTimer) { clearInterval(miniProgressTimer); miniProgressTimer = null; }
+        };
+
+        return {
+            setText: function (t) { if (alive()) textEl.textContent = t || ""; },
+            setPercent: function (p) {
+                if (!alive()) return;
+                const v = Math.max(0, Math.min(100, Math.round(p)));
+                barEl.style.width = v + "%";
+                pctEl.textContent = v + "%";
+            },
+            finish: function (t) {
+                if (!alive()) return;
+                stopTimer();
+                barEl.style.width = "100%";
+                barEl.style.background = "var(--archive-success, #10b981)";
+                pctEl.textContent = "100%";
+                textEl.textContent = t || "已完成";
+                setTimeout(function () { if (alive()) card.style.display = "none"; }, 6000);
+            },
+            fail: function (t) {
+                if (!alive()) return;
+                stopTimer();
+                barEl.style.background = "var(--archive-danger, #ef4444)";
+                textEl.textContent = t || "失败";
+            },
+            close: function () {
+                if (!alive()) return;
+                stopTimer();
+                card.style.display = "none";
+            }
+        };
+    }
+
+    /**
+     * 带进度的文件下载：流式读取响应体，实时回报已收字节数。
+     * 不支持流式读取、或包体过大（>1.5GB，避免整包进内存）时回退浏览器原生下载。
+     */
+    async function downloadWithProgress(url, filename, onProgress) {
+        let resp;
+        try {
+            resp = await fetch(url, { credentials: "same-origin" });
+        } catch (e) {
+            triggerBrowserDownload(url, filename);
+            return { fallback: true };
+        }
+        if (!resp.ok || !resp.body || !resp.body.getReader) {
+            triggerBrowserDownload(url, filename);
+            return { fallback: true };
+        }
+        const total = Number(resp.headers.get("Content-Length") || 0);
+        if (total > 1.5 * 1024 * 1024 * 1024) {
+            triggerBrowserDownload(url, filename);
+            return { fallback: true };
+        }
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let received = 0;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            received += value.length;
+            if (onProgress) onProgress(received, total);
+        }
+        const blob = new Blob(chunks, { type: "application/octet-stream" });
+        const blobUrl = URL.createObjectURL(blob);
+        triggerBrowserDownload(blobUrl, filename);
+        setTimeout(function () { URL.revokeObjectURL(blobUrl); }, 20000);
+        return { fallback: false, bytes: received };
+    }
+
+    /** 单篇下载各阶段 → 百分比（对应后端 progress_cb 上报的阶段名） */
+    function singleStagePercent(t) {
+        const stage = (t && t.stage) || "prepare";
+        if (stage === "cached" || stage === "done") return 100;
+        if (stage === "images") {
+            const total = t.stage_total || 0;
+            return 30 + (total ? Math.min(1, (t.stage_done || 0) / total) : 0) * 40; // 30→70
+        }
+        if (stage === "videos") {
+            const total = t.stage_total || 0;
+            return 72 + (total ? Math.min(1, (t.stage_done || 0) / total) : 0) * 10; // 72→82
+        }
+        return { prepare: 3, fetch: 8, fetched: 30, export: 86 }[stage] || 5;
+    }
+
+    /** 轮询任务直到结束；onUpdate(t) 每轮回调。返回最终任务对象。 */
+    function pollTaskUntilDone(taskId, onUpdate, intervalMs) {
+        return new Promise(function (resolve, reject) {
+            const timer = setInterval(async function () {
+                try {
+                    const { ok, data } = await fetchJSON(`/api/articles/download-status/${taskId}`);
+                    if (!ok || !data || data.error) return; // 任务尚未注册 / 单轮抖动：下一轮再试
+                    if (onUpdate) onUpdate(data);
+                    if (data.status === "completed") { clearInterval(timer); resolve(data); }
+                    else if (data.status === "failed" || data.status === "cancelled") {
+                        clearInterval(timer);
+                        reject(new Error(data.stop_reason || data.current || "任务失败"));
+                    }
+                } catch (e) { /* 单轮失败忽略，下一轮重试 */ }
+            }, intervalMs || 400);
+        });
+    }
+
+    /** 打包并下载导出文件夹 ZIP（服务端打包进度 + 浏览器下载进度都有） */
+    async function downloadZipWithProgress(sub, label) {
+        const prog = openMiniProgress(`打包下载：${label}`);
+        try {
+            const { ok, data } = await postJSON("/api/articles/zip-start", {
+                account: currentAccountName,
+                sub: sub || ""
+            });
+            if (!ok || !data.task_id) {
+                const msg = data.error || "启动打包失败";
+                prog.fail(msg);
+                showToast(msg, "error");
+                return;
+            }
+            const zipName = data.zip_name;
+            await pollTaskUntilDone(data.task_id, function (t) {
+                if (t.current) prog.setText(t.current);
+                const total = t.stage_total || 0;
+                if (total) prog.setPercent(60 * Math.min(1, (t.stage_done || 0) / total));
+            });
+
+            const url = `/api/articles/download-zip?account=${encodeURIComponent(currentAccountName)}`
+                + `&sub=${encodeURIComponent(sub || "")}&prepared=${encodeURIComponent(zipName)}`;
+            prog.setText("打包完成，正在下载压缩包…");
+            await downloadWithProgress(url, zipName, function (received, total) {
+                if (total) {
+                    prog.setPercent(60 + 40 * Math.min(1, received / total));
+                    prog.setText(`正在下载 ${formatBytes(received)} / ${formatBytes(total)}`);
+                } else {
+                    prog.setText(`正在下载 ${formatBytes(received)}`);
+                }
+            });
+            prog.finish("打包下载完成");
+            showToast(`「${zipName}」下载已开始`, "success");
+        } catch (err) {
+            prog.fail("打包下载失败：" + (err.message || err));
+            showToast("打包下载失败：" + (err.message || err), "error");
+        }
     }
 
     /**
@@ -1262,15 +1543,26 @@
         if (!formats.length) { showToast("请至少选择一种导出格式", "warning"); return; }
 
         const linkSet = new Set(selectedLinks);
-        const articles = allArticles.filter(function (a) { return linkSet.has(normalizeLink(a.link)); });
+        // 【导出顺序修复】必须按"页面当前排序"取数，而不是后端返回的原始顺序（从新到旧），
+        // 否则用户选了「从旧到新 / 按阅读量」导出结果仍是新到旧。
+        const articles = orderedArticles().filter(function (a) { return linkSet.has(normalizeLink(a.link)); });
         if (!articles.length) { showToast("选中文章数据异常，请重新勾选", "error"); return; }
 
+        await startBatchExport(articles, formats);
+    }
+
+    /**
+     * 启动批量导出（勾选导出 / 按时间范围导出共用）。
+     * articles 的数组顺序就是导出顺序：后端按数组顺序逐篇下载，并按该顺序合成合集文件与清单表。
+     */
+    async function startBatchExport(articles, formats) {
         const { ok, data } = await postJSON("/api/articles/download", {
             articles: articles, // 传完整对象，保留 id/aid/link/title（review_id 就在里面）
             account_name: currentAccountName,
             formats: formats,
             // 配图模式三档：thumbnail（缩略图）/ original（原图）/ none（无图）
-            image_mode: document.getElementById("image-mode").value
+            image_mode: document.getElementById("image-mode").value,
+            sort: currentSortValue(), // 仅用于排查：后端严格按数组顺序处理
         });
 
         if (!ok || !data.task_id) {
@@ -1324,7 +1616,8 @@
         let articles = [];
         if (selectedLinks.size > 0) {
             const linkSet = new Set(selectedLinks);
-            articles = allArticles.filter(function (a) { return linkSet.has(normalizeLink(a.link)); });
+            // 【导出顺序修复】有勾选时同样按当前排序输出，而不是后端原始顺序
+            articles = orderedArticles().filter(function (a) { return linkSet.has(normalizeLink(a.link)); });
         } else {
             const list = filteredArticles();
             articles = (list && list.length > 0) ? list : allArticles;
@@ -1503,16 +1796,23 @@
             return;
         }
 
-        const acc = encodeURIComponent(currentAccountName || "");
         // ── 分篇 ZIP：每个真实存在的「单篇独立文章_X」目录一个按钮 ──
         singleGrid.innerHTML = subs.map(function (s) {
-            const url = `/api/articles/download-zip?account=${acc}&sub=${encodeURIComponent(s.path)}`;
-            return `<a class="archive-btn archive-btn-secondary archive-btn-sm" href="${url}" download>⬇ ${escapeHtml(s.label)} 分篇 ZIP</a>`;
+            return `<button class="archive-btn archive-btn-secondary archive-btn-sm zip-dl-btn"`
+                 + ` data-sub="${escapeHtml(s.path)}" data-label="${escapeHtml(s.label)} 分篇 ZIP">`
+                 + `⬇ ${escapeHtml(s.label)} 分篇 ZIP</button>`;
         }).join("");
 
         // ── 合集 ZIP：整个导出文件夹（含 images / 合并总文档 / 目录清单 / xlsx 表）──
         folderGrid.innerHTML =
-            `<a class="archive-btn archive-btn-primary archive-btn-sm" href="/api/articles/download-zip?account=${acc}" download>⬇ 整个合集文件夹 ZIP</a>`;
+            `<button class="archive-btn archive-btn-primary archive-btn-sm zip-dl-btn" data-sub="" data-label="整个合集文件夹 ZIP">⬇ 整个合集文件夹 ZIP</button>`;
+
+        // 【进度条】服务端打包 + 浏览器下载全程显示进度（原来是裸 <a download>，打包期间毫无反馈）
+        wrap.querySelectorAll(".zip-dl-btn").forEach(function (b) {
+            b.addEventListener("click", function () {
+                downloadZipWithProgress(b.dataset.sub || "", b.dataset.label || "ZIP");
+            });
+        });
 
         wrap.style.display = "block";
     }
@@ -1758,6 +2058,214 @@
         });
     }
 
+    /* ================= 导出文章数据（按时间范围） ================= */
+
+    function openExportDataModal() {
+        if (window.License && !window.License.isActivated()) {
+            window.License.openModal(() => openExportDataModal());
+            return;
+        }
+        if (!allArticles.length) { showToast("当前暂无文章数据，请先同步推文", "warning"); return; }
+
+        const base = orderedArticles(); // 顺序 = 页面当前排序，导出文件与表格保持一致
+        const selectedCount = selectedLinks.size;
+
+        Modal.open({
+            title: "📊 导出文章数据",
+            content: `
+                <div style="font-size:13px;line-height:1.7;color:var(--archive-text-secondary);">
+                    <p style="margin:0 0 10px;">按时间范围筛选当前公众号已加载的文章，导出成数据表（Excel / CSV）；也可以直接把这批文章送进批量导出，导出全文合集。</p>
+                    <div style="display:grid;grid-template-columns:96px 1fr;gap:10px 12px;align-items:center;">
+                        <label style="font-weight:600;color:var(--archive-text);">时间范围</label>
+                        <select id="ed-range" class="archive-input archive-input-sm" style="width:100%;">
+                            <option value="365">近一年（365 天）</option>
+                            <option value="180">近半年（180 天）</option>
+                            <option value="90">近 90 天</option>
+                            <option value="30">近 30 天</option>
+                            <option value="all">全部已加载文章</option>
+                            <option value="custom">自定义起止日期</option>
+                        </select>
+                        <label id="ed-from-label" style="display:none;font-weight:600;color:var(--archive-text);">起始日期</label>
+                        <input type="date" id="ed-from" class="archive-input archive-input-sm" style="display:none;width:100%;">
+                        <label id="ed-to-label" style="display:none;font-weight:600;color:var(--archive-text);">结束日期</label>
+                        <input type="date" id="ed-to" class="archive-input archive-input-sm" style="display:none;width:100%;">
+                        <label style="font-weight:600;color:var(--archive-text);">数据范围</label>
+                        <select id="ed-scope" class="archive-input archive-input-sm" style="width:100%;">
+                            <option value="all">当前公众号全部已加载文章（${base.length} 篇）</option>
+                            <option value="selected" ${selectedCount ? "" : "disabled"}>仅已勾选的文章（${selectedCount} 篇）</option>
+                        </select>
+                        <label style="font-weight:600;color:var(--archive-text);">输出格式</label>
+                        <div style="display:flex;gap:16px;align-items:center;">
+                            <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="ed-fmt-xlsx" checked> Excel (.xlsx)</label>
+                            <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="ed-fmt-csv" checked> CSV (.csv)</label>
+                        </div>
+                    </div>
+                    <div id="ed-stat" style="margin-top:12px;padding:8px 12px;border-radius:8px;background:var(--archive-bg);border:1px solid var(--archive-border);font-size:12.5px;"></div>
+                    <p style="margin:8px 0 0;font-size:12px;color:var(--archive-text-secondary);">
+                        表格列会按实际有数据的字段自动生成；阅读量 / 点赞量 / 在看数来自「导入数据包」或带互动数据的档案，微信读书通道同步的列表不含这些数字（对应列会省略）。
+                    </p>
+                    <div id="ed-progress" style="display:none;margin-top:12px;">
+                        <div style="height:8px;border-radius:5px;background:var(--archive-bg);border:1px solid var(--archive-border);overflow:hidden;">
+                            <div id="ed-bar" style="height:100%;width:0%;background:var(--archive-primary,#2563eb);transition:width .3s ease;"></div>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px;font-size:12px;">
+                            <span id="ed-prog-text" style="color:var(--archive-text-secondary);"></span>
+                            <b id="ed-prog-pct" style="color:var(--archive-success,#10b981);">0%</b>
+                        </div>
+                    </div>
+                </div>
+            `,
+            footer: `
+                <button class="archive-btn archive-btn-secondary archive-btn-sm" onclick="Modal.close()">关闭</button>
+                <button id="ed-export-full-btn" class="archive-btn archive-btn-secondary archive-btn-sm">导出这些文章全文</button>
+                <button id="ed-export-data-btn" class="archive-btn archive-btn-primary archive-btn-sm">导出数据表</button>
+            `,
+            onOpen: function () {
+const rangeSel = document.getElementById("ed-range");
+                const fromEl = document.getElementById("ed-from");
+                const toEl = document.getElementById("ed-to");
+                const fromLabel = document.getElementById("ed-from-label");
+                const toLabel = document.getElementById("ed-to-label");
+                const scopeSel = document.getElementById("ed-scope");
+                const statEl = document.getElementById("ed-stat");
+                const progBox = document.getElementById("ed-progress");
+                const barEl = document.getElementById("ed-bar");
+                const progText = document.getElementById("ed-prog-text");
+                const progPct = document.getElementById("ed-prog-pct");
+                const dataBtn = document.getElementById("ed-export-data-btn");
+                const fullBtn = document.getElementById("ed-export-full-btn");
+
+                // 默认起止日期：今天 / 一年前
+                const pad = function (n) { return String(n).padStart(2, "0"); };
+                const now = new Date();
+                const yearAgo = new Date(now.getTime() - 365 * 86400 * 1000);
+                toEl.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+                fromEl.value = `${yearAgo.getFullYear()}-${pad(yearAgo.getMonth() + 1)}-${pad(yearAgo.getDate())}`;
+
+                function setProgress(pct, text, isError) {
+                    progBox.style.display = "block";
+                    const v = Math.max(0, Math.min(100, Math.round(pct)));
+                    barEl.style.width = v + "%";
+                    barEl.style.background = isError ? "var(--archive-danger,#ef4444)" : "var(--archive-primary,#2563eb)";
+                    progText.textContent = text || "";
+                    progPct.textContent = v + "%";
+                }
+
+                /** 按当前弹窗选项算出要导出的文章列表（保持页面排序） */
+                function computeList() {
+                    const rangeVal = rangeSel.value;
+                    const pool = scopeSel.value === "selected"
+                        ? base.filter(function (a) { return selectedLinks.has(normalizeLink(a.link)); })
+                        : base;
+                    if (rangeVal === "all") {
+                        return { list: pool.slice(), label: "全部", missingTime: 0, poolSize: pool.length };
+                    }
+                    let startTs = 0;
+                    let endTs = Math.floor(Date.now() / 1000) + 86400;
+                    let label = "";
+                    if (rangeVal === "custom") {
+                        startTs = fromEl.value ? Math.floor(new Date(fromEl.value + "T00:00:00").getTime() / 1000) : 0;
+                        endTs = toEl.value ? Math.floor(new Date(toEl.value + "T23:59:59").getTime() / 1000) : endTs;
+                        label = `${fromEl.value || "最早"}_至_${toEl.value || "今天"}`;
+                    } else {
+                        const days = parseInt(rangeVal, 10) || 365;
+                        startTs = Math.floor(Date.now() / 1000) - days * 86400;
+                        label = `近${days}天`;
+                    }
+                    let missingTime = 0;
+                    const list = pool.filter(function (a) {
+                        const ts = Number(a.update_time || 0);
+                        if (!ts) { missingTime++; return false; } // 置顶推文没有发布时间，不计入时间范围
+                        return ts >= startTs && ts <= endTs;
+                    });
+                    return { list: list, label: label, missingTime: missingTime, poolSize: pool.length };
+                }
+
+                function refreshStat() {
+                    const r = computeList();
+                    const extra = r.missingTime ? `；另有 ${r.missingTime} 篇没有发布时间（置顶推文），未计入` : "";
+                    statEl.innerHTML = `符合条件 <b style="color:var(--archive-text);">${r.list.length}</b> 篇`
+                        + `（候选 ${r.poolSize} 篇${extra}）`
+                        + `；导出顺序：<b style="color:var(--archive-text);">${SORT_LABELS[currentSortValue()] || "从新到旧"}</b>`;
+                    return r;
+                }
+
+                rangeSel.addEventListener("change", function () {
+                    const custom = rangeSel.value === "custom";
+                    [fromEl, toEl, fromLabel, toLabel].forEach(function (el) {
+                        el.style.display = custom ? "" : "none";
+                    });
+                    refreshStat();
+                });
+                fromEl.addEventListener("change", refreshStat);
+                toEl.addEventListener("change", refreshStat);
+                scopeSel.addEventListener("change", refreshStat);
+                refreshStat();
+
+// 导出数据表（Excel / CSV）
+                dataBtn.addEventListener("click", async function () {
+                    const r = computeList();
+                    if (!r.list.length) { showToast("该范围内没有文章可导出", "warning"); return; }
+                    const fmts = [];
+                    if (document.getElementById("ed-fmt-xlsx").checked) fmts.push("xlsx");
+                    if (document.getElementById("ed-fmt-csv").checked) fmts.push("csv");
+                    if (!fmts.length) { showToast("请至少勾选一种输出格式", "warning"); return; }
+
+                    dataBtn.disabled = true;
+                    setProgress(5, `正在生成数据表（${r.list.length} 篇）…`);
+                    try {
+                        const { ok, data } = await postJSON("/api/articles/export-data", {
+                            articles: r.list,
+                            account_name: currentAccountName,
+                            range_label: r.label,
+                            formats: fmts
+                        });
+                        if (!ok || !data.success) {
+                            const msg = data.error || "导出失败";
+                            setProgress(0, msg, true);
+                            showToast(msg, "error");
+                            return;
+                        }
+                        const entries = Object.entries(data.files || {});
+                        for (let i = 0; i < entries.length; i++) {
+                            const rel = entries[i][1];
+                            const name = rel.split("/").pop();
+                            const basePct = 20 + 70 * (i / entries.length);
+                            const span = 70 / entries.length;
+                            setProgress(basePct, `正在下载 ${name}…`);
+                            const url = `/api/articles/serve-file/${rel.split("/").map(encodeURIComponent).join("/")}`;
+                            await downloadWithProgress(url, name, function (received, total) {
+                                if (total) {
+                                    setProgress(basePct + span * Math.min(1, received / total),
+                                        `正在下载 ${name}（${formatBytes(received)} / ${formatBytes(total)}）`);
+                                }
+                            });
+                        }
+                        setProgress(100, `已导出 ${data.count} 篇数据`);
+                        const colInfo = Array.isArray(data.columns) && data.columns.length
+                            ? `，列：${data.columns.join("/")}` : "";
+                        showToast(`数据表已生成，共 ${data.count} 篇${colInfo}`, "success");
+                    } catch (err) {
+                        setProgress(0, "导出异常：" + (err.message || err), true);
+                        showToast("导出异常：" + (err.message || err), "error");
+                    } finally {
+                        dataBtn.disabled = false;
+                    }
+                });
+
+                // 把这批文章送进批量导出（走右下角已有的导出进度面板）
+                fullBtn.addEventListener("click", async function () {
+                    const r = computeList();
+                    if (!r.list.length) { showToast("该范围内没有文章可导出", "warning"); return; }
+                    const formats = getSelectedFormats();
+                    if (!formats.length) { showToast("请先在工具栏勾选导出格式", "warning"); return; }
+                    Modal.close();
+                    await startBatchExport(r.list, formats);
+                });
+            }
+        });
+    }
+
     /* ================= 事件绑定 ================= */
 
     function bindEvents() {
@@ -1901,6 +2409,12 @@
             titleLinksBtn.addEventListener("click", function () {
                 openExportLinksModal(false);
             });
+        }
+
+        // 导出文章数据（按时间范围：近一年 / 近半年 / 自定义）
+        const exportDataBtn = document.getElementById("export-data-btn");
+        if (exportDataBtn) {
+            exportDataBtn.addEventListener("click", openExportDataModal);
         }
 
         // 停止导出 / 关闭面板：同一按钮复用

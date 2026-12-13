@@ -133,7 +133,7 @@ def main():
 - CSDN 博客：https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343
 - GitHub 仓库：https://github.com/yibeigen/WeChat-Publisher
 - 微信公众号：艺杯羹（微信搜一搜「艺杯羹」）
-- 个人主页：https://yibeigen.pages.dev/
+- 个人站点：https://yibeigen.cn/
 
 【快速使用】
 1. 双击运行当前目录下的「WeChat-Publisher.exe」或「双击启动.bat」。
@@ -187,8 +187,14 @@ def main():
         except Exception:
             pass
 
-    # 6. 打包成 zip 压缩包 (v1.0.2)
-    zip_output = dist_dir / f"{app_name}-Windows-v1.0.2.zip"
+    # 6. 打包成 zip 压缩包（版本号从 backend/config.py 读取，与程序内一致）
+    import re as _re
+    _cfg = (project_root / "backend" / "config.py").read_text(encoding="utf-8")
+    _m = _re.search(r'APP_VERSION\s*=\s*["\']([^"\']+)["\']', _cfg)
+    if not _m:
+        raise RuntimeError("未能从 backend/config.py 读取 APP_VERSION")
+    app_version = _m.group(1)
+    zip_output = dist_dir / f"{app_name}-Windows-v{app_version}.zip"
     print(f"[*] 正在打包生成发布压缩包: {zip_output.name} ...")
     with zipfile.ZipFile(zip_output, "w", zipfile.ZIP_DEFLATED) as zf:
         for file in target_dist_folder.rglob("*"):

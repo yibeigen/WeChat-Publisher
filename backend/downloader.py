@@ -1199,8 +1199,23 @@ def _find_cached_article(out_dir: Path, clean_url: str, formats=None, image_mode
     return None
 
 
+def _emit_progress(progress_cb, stage: str, done: int = 0, total: int = 0, text: str = "") -> None:
+    """向调用方汇报单篇下载的阶段进度（progress_cb 为 None 时静默跳过）。
+
+    回调签名：progress_cb({"stage": str, "done": int, "total": int, "text": str})
+    任何异常都吞掉——进度上报失败绝不能影响导出本身。
+    """
+    if not progress_cb:
+        return
+    try:
+        progress_cb({"stage": stage, "done": int(done or 0), "total": int(total or 0), "text": text})
+    except Exception:
+        pass
+
+
 def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redirect_depth: int = 0, review_id: str = "",
-                            formats=None, use_cache: bool = True, auto_save_images=None, image_mode=None, extra_meta: dict = None) -> dict:
+                            formats=None, use_cache: bool = True, auto_save_images=None, image_mode=None, extra_meta: dict = None,
+                            progress_cb=None) -> dict:
     """
     下载单篇文章 (具备三级抗风控抓取能力)
 
@@ -1214,6 +1229,8 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
         use_cache: 是否复用本地已下载的同链接文章（命中且格式齐全时直接返回，不再联网抓取）
         auto_save_images: 旧版配图开关（True=下载 / False=不下载；None=跟随全局），与新 image_mode 兼容
         image_mode: 配图模式三档 "thumbnail"缩略图 / "original"原图 / "none"无图；None=跟随全局设置
+        progress_cb: 可选进度回调，签名 progress_cb({"stage","done","total","text"})；
+                     阶段依次为 cached / fetch / fetched / images / videos / export / done
 
     Returns:
         dict: {"success": bool, "title": str, "path": str, "error": str,
@@ -1244,6 +1261,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
     if use_cache:
         cached = _find_cached_article(Path(out_dir), clean_url, formats, image_mode=eff_image_mode)
         if cached:
+            _emit_progress(progress_cb, "cached", text="命中本地缓存，直接复用")
             return cached
 
     safe_title = sanitize(title_hint) if title_hint else "article"
@@ -1254,9 +1272,11 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
     proxies = get_proxies_dict()
     proxy_url = proxies.get("http") if proxies else None
 
+    _emit_progress(progress_cb, "fetch", text="正在抓取文章正文…")
     raw_html, final_url, fetch_error = fetch_wechat_article_html(clean_url, review_id=review_id)
     if not raw_html:
         return {"success": False, "title": safe_title, "error": fetch_error or "获取页面失败", "is_permanent": False}
+    _emit_progress(progress_cb, "fetched", text="正文抓取完成，正在解析内容…")
 
     # 检测是否为微信屏蔽、删除或出错页面（贴图画廊类型可能不含 js_content/js_article，但含有 picture_page_info_list）
     has_js_content = 'id="js_content"' in raw_html or 'id="js_article"' in raw_html or 'picture_page_info_list' in raw_html
@@ -1320,7 +1340,8 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
             original_url = clean_wechat_article_url(original_url)
             if art_dir.exists():
                 shutil.rmtree(art_dir, ignore_errors=True)
-            return download_single_article(original_url, out_dir, title_hint, _redirect_depth=_redirect_depth + 1)
+            return download_single_article(original_url, out_dir, title_hint, _redirect_depth=_redirect_depth + 1,
+                                          progress_cb=progress_cb)
 
     # 提取封面 URL、描述和发布时间
     cover_url = ""
@@ -1420,9 +1441,12 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
         video_covers = {normalize_url(v["cover"]) for v in video_iframes if v.get("cover")}
         img_urls = {u for u in img_urls if u not in video_covers}
 
+        _img_total = len(img_urls)
+        _emit_progress(progress_cb, "images", done=0, total=_img_total, text=f"正在下载图片 0/{_img_total}")
         for i, img_url in enumerate(img_urls, 1):
             if img_url in url_map:
                 continue
+            _emit_progress(progress_cb, "images", done=i, total=_img_total, text=f"正在下载图片 {i}/{_img_total}")
             ext = get_ext(img_url)
             fname = f"img_{i:03d}.{ext}"
             if download_resource(img_url, media_dir / fname):
@@ -1459,8 +1483,11 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
                     video_items.append({"vid": "", "iframe": "", "src": "", "cover": "", "url": vid_url})
                     used_video_urls.add(vid_url)
 
+        _vid_total = len(video_items)
+        _emit_progress(progress_cb, "videos", done=0, total=_vid_total, text=f"正在下载视频 0/{_vid_total}")
         for i, video in enumerate(video_items, 1):
             vid_url = video["url"]
+            _emit_progress(progress_cb, "videos", done=i, total=_vid_total, text=f"正在下载视频 {i}/{_vid_total}")
             ext = get_ext(vid_url) or "mp4"
             ext = get_video_ext(vid_url) if ext == "jpg" else ext
             fname = f"video_{i}.{ext}"
@@ -1562,6 +1589,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
             if extra_meta.get(k):
                 export_meta[k] = extra_meta[k]
                 new_json_data[k] = extra_meta[k]
+    _emit_progress(progress_cb, "export", text="正在生成导出文件…")
     try:
         # 用本地化后的正文 HTML（图片已替换为 media/ 相对路径，随目录离线可用）
         export_files = own_export.export_article_formats(
@@ -1604,6 +1632,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
         encoding="utf-8"
     )
 
+    _emit_progress(progress_cb, "done", text="导出完成")
     return {
         "success": True,
         "title": safe_title,

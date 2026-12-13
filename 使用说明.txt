@@ -9,7 +9,7 @@
 - CSDN 博客：https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343
 - GitHub 仓库：https://github.com/yibeigen/WeChat-Publisher
 - 微信公众号：艺杯羹（微信搜一搜「艺杯羹」）
-- 个人主页：https://yibeigen.pages.dev/
+- 个人站点：https://yibeigen.cn/
 
 【快速使用】
 1. 双击运行当前目录下的「WeChat-Publisher.exe」或「双击启动.bat」。

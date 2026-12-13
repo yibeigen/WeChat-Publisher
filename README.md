@@ -7,13 +7,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/Windows-v1.0.2%20安装版%20%2F%20绿色版-07c160?style=flat-square" alt="Release"></a>
-  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/macOS-v1.0.2%20Apple%20Silicon%20%2F%20Intel-09090b?style=flat-square&logo=apple&logoColor=white" alt="macOS Release"></a>
+  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/Windows-v1.0.3%20安装版%20%2F%20绿色版-07c160?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/macOS-v1.0.3%20Apple%20Silicon%20%2F%20Intel-09090b?style=flat-square&logo=apple&logoColor=white" alt="macOS Release"></a>
   <a href="#-项目初衷与开源规划"><img src="https://img.shields.io/badge/开源-2026.12.04-07c160?style=flat-square&logo=github&logoColor=white" alt="Open Source"></a>
   <a href="#-作者与社区交流"><img src="https://img.shields.io/badge/WeChat-官方交流群-07c160?style=flat-square&logo=wechat&logoColor=white" alt="WeChat Group"></a>
   <a href="https://github.com/yibeigen/WeChat-Publisher/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-09090b?style=flat-square" alt="License"></a>
   <a href="https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343"><img src="https://img.shields.io/badge/CSDN-艺杯羹-red?style=flat-square" alt="CSDN"></a>
-  <a href="https://yibeigen.pages.dev/"><img src="https://img.shields.io/badge/Official-艺杯羹主页-blue?style=flat-square" alt="Author"></a>
+  <a href="https://yibeigen.cn/"><img src="https://img.shields.io/badge/Official-艺杯羹主页-blue?style=flat-square" alt="Author"></a>
 </p>
 
 ---
@@ -32,6 +32,19 @@
 
 ---
 
+## 🆕 更新日志
+
+### v1.0.3（2026-12-13）
+
+- **修复：导出顺序与页面排序不一致** —— 此前批量导出/导出链接始终按"从新到旧"输出；现在严格跟随页面当前排序（从新到旧 / 从旧到新 / 按阅读量 / 按点赞量），合集文档与 Excel 清单同序。
+- **新增：按时间范围导出文章数据** —— 工具栏「导出数据」支持近一年 / 近半年 / 近 90 天 / 近 30 天 / 全部 / 自定义起止日期，一键导出 Excel + CSV 数据表，也可把该范围文章直接送入批量导出。表格列按实际数据自适应（整列无数据的列自动省略）。
+- **新增：全链路导出进度条** —— 单篇下载（抓正文 → 下载图片 i/N → 生成格式）、ZIP 打包下载（服务端打包进度 + 浏览器下载进度）、数据导出（生成 + 下载）全程可视化；批量导出保留原有右下角进度面板。
+- **优化：限流提示升级为四步排查指引** —— 区分"账号未激活（-2041，手机微信读书 App 读一篇公众号即可）"与"频率限流（-2014，静默 30~60 分钟）"，并给出热点测试区分 IP/账号限流的方法。
+- **说明：阅读量/点赞/在看取决于数据源** —— 微信读书通道列表接口不返回互动数据；需要这些数字请通过「导入数据包」合并带互动字段的 Excel/JSON/CSV。
+- 个人站点更新为 [yibeigen.cn](https://yibeigen.cn)。
+
+---
+
 ## 📖 使用步骤指引
 
 ### 准备工作：下载与启动
@@ -39,13 +52,13 @@
 
 **Windows 版**
 
-- **安装版（推荐）**：下载 `WeChat-Publisher-Setup-v1.0.2.exe`，双击按向导安装即可，自动创建开始菜单/桌面快捷方式；**升级版本直接双击新安装包覆盖安装**，文章数据与配置自动保留，支持一键卸载。
-- **免安装绿色版**：下载 `WeChat-Publisher-Windows-v1.0.2.zip`，解压后双击 `WeChat-Publisher.exe` 或 `双击启动.bat`；升级时将新压缩包解压覆盖到原目录即可（`data/` 数据文件夹请勿删除）。
+- **安装版（推荐）**：下载 `WeChat-Publisher-Setup-v1.0.3.exe`，双击按向导安装即可，自动创建开始菜单/桌面快捷方式；**升级版本直接双击新安装包覆盖安装**，文章数据与配置自动保留，支持一键卸载。
+- **免安装绿色版**：下载 `WeChat-Publisher-Windows-v1.0.3.zip`，解压后双击 `WeChat-Publisher.exe` 或 `双击启动.bat`；升级时将新压缩包解压覆盖到原目录即可（`data/` 数据文件夹请勿删除）。
 
 **macOS 版（macOS 11.0 及以上）**
 
-- **Apple Silicon（M1/M2/M3/M4）**：下载 `WeChat-Publisher-macOS-Lite-arm64-v1.0.2.dmg`
-- **Intel 芯片**：下载 `WeChat-Publisher-macOS-Lite-x86_64-v1.0.2.dmg`
+- **Apple Silicon（M1/M2/M3/M4）**：下载 `WeChat-Publisher-macOS-Lite-arm64-v1.0.3.dmg`
+- **Intel 芯片**：下载 `WeChat-Publisher-macOS-Lite-x86_64-v1.0.3.dmg`
 - 同目录另附同名 `.zip` 压缩包，解压后可直接得到 `WeChat-Publisher.app`。
 
 安装方式：打开 dmg，把 `WeChat-Publisher.app` 拖入「应用程序」文件夹即可。由于安装包未使用 Apple 开发者证书签名，**首次启动请按住 Control 点击图标 → 选择「打开」→ 再点一次「打开」**；若仍被系统拦截，可在终端执行一次：
@@ -195,7 +208,7 @@ macOS 版的数据与配置保存在 `~/Library/Application Support/WeChat MP To
 - **微信公众号**：**艺杯羹**（微信搜一搜关注，后台回复关键词「文章」获取专属激活密钥）
 - **联系 QQ**：`3057454077`（备用）
 - **CSDN 博客**：[艺杯羹的 CSDN 技术博客](https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343)
-- **个人主页**：[https://yibeigen.pages.dev/](https://yibeigen.pages.dev/)
+- **个人站点**：[https://yibeigen.cn](https://yibeigen.cn)
 - **GitHub 主页**：[@yibeigen](https://github.com/yibeigen)
 
 欢迎各位在 Issues 中交流反馈或提出新功能建议！

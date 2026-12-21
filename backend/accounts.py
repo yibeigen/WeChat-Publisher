@@ -8,9 +8,12 @@ import re
 import html
 import time
 import base64
+import logging
 import urllib.parse
 import requests as req
 from flask import Blueprint, jsonify, request
+
+logger = logging.getLogger(__name__)
 
 from backend.config import (
     ACCOUNTS_FILE, CONFIG_FILE, load_json, save_json,
@@ -21,11 +24,35 @@ from backend.account_pool import borrow_weread_session, account_pool, get_weread
 accounts_bp = Blueprint("accounts", __name__, url_prefix="/api/accounts")
 
 
+def _is_valid_biz(val: str) -> bool:
+    """校验 __biz 是否能 Base64 解码为纯数字 UIN（过滤掉 JS 模板串 ${window.biz} 等脏值）"""
+    if not val:
+        return False
+    raw = urllib.parse.unquote(str(val)).strip()
+    if any(ch in raw for ch in ("$", "{", "}", " ", "\"", "'")):
+        return False
+    missing_padding = len(raw) % 4
+    if missing_padding:
+        raw += "=" * (4 - missing_padding)
+    try:
+        decoded = base64.b64decode(raw).decode("utf-8", errors="ignore").strip()
+        return decoded.isdigit() and len(decoded) >= 5
+    except Exception:
+        return False
+
+
+def is_valid_weread_book_id(book_id: str) -> bool:
+    """校验微信读书公众号 bookId 是否为合法的 MP_WXS_<纯数字> 格式"""
+    return bool(re.match(r"^MP_WXS_\d+$", str(book_id or "").strip()))
+
+
 def biz_to_book_id(fakeid_or_biz: str) -> str:
     """将微信 Base64 __biz / fakeid 转换为微信读书官方 bookId (MP_WXS_{uin})"""
     if not fakeid_or_biz:
         return ""
     fid = str(fakeid_or_biz).strip()
+    if is_valid_weread_book_id(fid):
+        return fid
     if fid.startswith("MP_"):
         return fid
     raw = urllib.parse.unquote(fid).strip()
@@ -104,14 +131,23 @@ def add_account_direct():
             import requests, re, urllib.parse
             parsed = urllib.parse.urlparse(raw_input)
             qs = urllib.parse.parse_qs(parsed.query)
-            extracted_biz = qs.get("__biz", [""])[0]
+            cand_biz = qs.get("__biz", [""])[0]
+            extracted_biz = cand_biz if _is_valid_biz(cand_biz) else ""
             r = requests.get(raw_input, headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI MiniProgramEnv/Windows WindowsWechat/WMPF WindowsWechat(0x6309092b) XWEB/11581"
             }, timeout=8)
             if not extracted_biz:
-                m_biz = re.search(r'var\s+biz\s*=\s*"([^"]+)"', r.text) or re.search(r'[?&]__biz=([^&#"]+)', r.text)
-                if m_biz:
-                    extracted_biz = m_biz.group(1)
+                for pat in (
+                    r'var\s+biz\s*=\s*"([^"]+)"',
+                    r"var\s+biz\s*=\s*'([^']+)'",
+                    r'__biz=([A-Za-z0-9+/=]{10,})',
+                ):
+                    for m_biz in re.finditer(pat, r.text):
+                        if _is_valid_biz(m_biz.group(1)):
+                            extracted_biz = m_biz.group(1).strip()
+                            break
+                    if extracted_biz:
+                        break
             # 优先从 meta 标签或标准 profile_nickname 提取真实公众号名称
             candidates = [
                 re.search(r'<meta\s+property=["\']og:article:author["\']\s+content=["\']([^"\']+)["\']', r.text, re.I),
@@ -250,24 +286,48 @@ def search_accounts():
         encoded_kw = urllib.parse.quote(keyword)
         url_mp = f"https://i.weread.qq.com/store/search?keyword={encoded_kw}&scope=2&v=2&count=20"
         
-        # 智能重试循环 (支持 401 自动续期与 499 自动激活/轮换)
+        # 智能重试循环 (支持 401 自动续期与 499 精确错误分类)
         resp = None
         for attempt in range(3):
             resp = s.get(url_mp, headers=headers, timeout=10)
             if resp.status_code == 200:
+                account_pool.report(acc_id, is_success=True)
                 break
             elif resp.status_code == 401:
                 account_pool.report(acc_id, status_code=401)
                 acc_id, vid, token, headers = borrow_weread_session()
             elif resp.status_code == 499:
-                err_text = resp.text
-                if "-2041" in err_text:
-                    from backend.weread_signer import activate_terminal_session
-                    activate_terminal_session(headers, session=s)
-                elif "-2014" in err_text:
-                    account_pool.report(acc_id, status_code=499, error_msg="频控 -2014")
+                err_json = {}
+                try:
+                    err_json = resp.json()
+                except Exception:
+                    pass
+                err_c = err_json.get("errcode")
+                err_m = str(err_json.get("errmsg") or "")
+                if err_c in (-2012, -2010):
+                    account_pool.report(acc_id, status_code=401, ret=err_c, error_msg=err_m)
                     acc_id, vid, token, headers = borrow_weread_session()
+                elif err_c == -2041 or "-2041" in resp.text:
+                    from backend.weread_signer import activate_terminal_session
+                    activated = activate_terminal_session(headers, session=s)
+                    if not activated:
+                        account_pool.report(acc_id, status_code=499, ret=-2041, error_msg=f"微信读书需安全激活 (-2041)：{err_m or '请在手机微信读书 App 中阅读任意公众号文章后重试'}")
+                        break
+                    r_retry = s.get(url_mp, headers=headers, timeout=10)
+                    if r_retry.status_code == 200:
+                        resp = r_retry
+                        account_pool.report(acc_id, is_success=True)
+                        break
+                    account_pool.report(acc_id, status_code=499, ret=-2041, error_msg=f"微信读书需安全激活 (-2041)：{err_m or '请在手机微信读书 App 中阅读任意公众号文章后重试'}")
+                    resp = r_retry
+                    break
+                elif err_c == -2014 or "-2014" in resp.text:
+                    account_pool.report(acc_id, status_code=499, ret=-2014, error_msg=f"微信读书服务端频率限流 (-2014 {err_m or '请求频率过高'})")
+                    acc_id, vid, token, headers = borrow_weread_session()
+                elif err_c == -2003:
+                    break
                 else:
+                    account_pool.report(acc_id, status_code=499, ret=err_c, error_msg=f"微信读书接口返回 499 (errcode={err_c}, errmsg={err_m or '无'})")
                     break
             else:
                 break
@@ -520,16 +580,21 @@ def rss_subscribe(fakeid):
     from backend.rss_scheduler import rss_scheduler
     data = request.get_json(silent=True) or {}
     interval = data.get("interval_minutes", 60)
-    sub = rss_scheduler.add_subscription(fakeid, interval_minutes=interval)
-    if not sub:
+    target = next((a for a in _load_accounts() if a.get("fakeid") == fakeid or a.get("bookId") == fakeid), None)
+    if not target:
         return jsonify({"error": "添加订阅失败，请确认公众号已收藏"}), 400
+    sub = rss_scheduler.subscribe(
+        fakeid=target.get("fakeid") or fakeid,
+        nickname=target.get("nickname") or fakeid,
+        interval_minutes=interval,
+    )
     return jsonify({"message": "已启用 RSS 自动抓取", "subscription": sub})
 
 
 @accounts_bp.route("/<fakeid>/rss-subscribe", methods=["DELETE"])
 def rss_unsubscribe(fakeid):
     from backend.rss_scheduler import rss_scheduler
-    ok = rss_scheduler.remove_subscription(fakeid)
+    ok = rss_scheduler.unsubscribe(fakeid)
     if not ok:
         return jsonify({"error": "未找到该订阅"}), 404
     return jsonify({"message": "已停用 RSS 自动抓取"})
@@ -538,13 +603,15 @@ def rss_unsubscribe(fakeid):
 @accounts_bp.route("/rss-subscriptions", methods=["GET"])
 def rss_subscriptions():
     from backend.rss_scheduler import rss_scheduler
-    return jsonify(rss_scheduler.list_subscriptions())
+    return jsonify({"subscriptions": rss_scheduler.get_subscriptions()})
 
 
 @accounts_bp.route("/<fakeid>/rss-force-upload", methods=["POST"])
 def rss_force_upload(fakeid):
     from backend.rss_scheduler import rss_scheduler
-    res = rss_scheduler.force_upload_account(fakeid)
+    target = next((a for a in _load_accounts() if a.get("fakeid") == fakeid or a.get("bookId") == fakeid), None)
+    nickname = (target.get("nickname") if target else None) or fakeid
+    res = rss_scheduler.force_upload_all(nickname)
     return jsonify(res)
 
 
@@ -553,4 +620,4 @@ def rss_upload_log():
     from backend.rss_scheduler import rss_scheduler
     account = request.args.get("account")
     limit = request.args.get("limit", 30, type=int)
-    return jsonify({"logs": rss_scheduler.get_upload_logs(account=account, limit=limit)})
+    return jsonify({"logs": rss_scheduler.get_upload_log(limit=limit, account=account)})

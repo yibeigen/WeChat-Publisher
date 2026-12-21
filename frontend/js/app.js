@@ -38,10 +38,16 @@
                 }
             } else if (data && data.account_info && data.account_info.nickname
                        && data.pool_summary && data.pool_summary.cooldown > 0) {
-                // 账号存在但进入频控冷却：这不是"没登录"，别误报成未登录
-                // 【精准提示·2026-10-21】说明是"服务端限流"，并提醒勿频繁点击
+                // 账号存在但进入暂停/冷却：按真实 errcode 展示，避免把 -2041 误报成频率限流
+                const ec = data.account_info.last_errcode;
                 nameEl.textContent = `微信读书 · ${data.account_info.nickname}`;
-                statusEl.textContent = "服务端限流冷却中，勿频繁点击";
+                if (ec === -2041) {
+                    statusEl.textContent = "需手机 App 激活 (-2041)";
+                } else if (ec === -2014) {
+                    statusEl.textContent = "服务端限流 (-2014)，勿频繁点击";
+                } else {
+                    statusEl.textContent = `接口受限 (${ec || 499})，点击换号`;
+                }
                 statusEl.className = "archive-account-status";
                 if (data.account_info.avatar) {
                     avatarEl.src = data.account_info.avatar;
@@ -122,8 +128,9 @@
                     qrUrl = `data:image/jpeg;base64,${data.qrcode.qrcodebase64}`;
                 }
 
+                const qrUuid = data.uuid || (data.login_state && data.login_state.uuid) || "";
                 if (qrUrl) {
-                    showLoginQR(qrUrl);
+                    showLoginQR(qrUrl, qrUuid);
                 } else if (data && data.error) {
                     showToast(data.error, "error");
                 } else {
@@ -137,8 +144,10 @@
 
     /**
      * 显示微信读书扫码弹窗
+     * 注意：必须按本次二维码的 qrUuid 匹配 login_state.status === "success"，
+     * 否则在「切换账号」且旧号仍在线时，会因 data.logged_in === true 而秒关弹窗！
      */
-    function showLoginQR(qrUrl) {
+    function showLoginQR(qrUrl, qrUuid) {
         let overlay = document.getElementById("login-modal-overlay");
         let dialog = document.getElementById("login-modal-dialog");
         dialog.innerHTML = `
@@ -179,16 +188,20 @@
                 const res = await fetch("/api/auth/status");
                 const data = await res.json();
 
-                // 已经登录成功：关闭弹窗并刷新账号状态
-                if (data && data.logged_in) {
+                const ls = data && data.login_state ? data.login_state : {};
+                if (qrUuid && ls.uuid && ls.uuid !== qrUuid) {
+                    return;
+                }
+
+                // 仅当本次二维码对应的换票入库真正完成时才关闭弹窗
+                if (ls.status === "success" && (!qrUuid || ls.uuid === qrUuid)) {
                     clearInterval(timer);
                     overlay.classList.remove("active");
-                    showToast("登录成功", "success");
+                    showToast(ls.message || "登录成功", "success");
                     await refreshAccountStatus();
                     return;
                 }
 
-                const ls = data && data.login_state ? data.login_state : {};
                 const status = ls.status || "scanning";
                 const message = ls.message || "请使用微信读书 App 扫码登录";
                 const progress = typeof ls.progress === "number" ? ls.progress : 0;
@@ -244,6 +257,9 @@
         initTheme();
         await refreshAccountStatus();
         bindAccountCard();
+        if (window.Updater && typeof window.Updater.init === "function") {
+            window.Updater.init();
+        }
 
         // 如果路由模块存在，初始化路由
         if (typeof initRouter === "function") {

@@ -195,10 +195,16 @@
                     依托 <b>微信读书同步通道</b> 实现公众号历史推文采集与爆款阅读/点赞指标沉淀，
                     同时提供公众号收藏、出版级多格式导出（Markdown / HTML / 纯文本 / Word / PDF / 合集图书打包）、RSS Feed 订阅生成等一体化工作流。
                 </p>
-                <p style="line-height:1.7;margin-top:12px;">
-                    GitHub：
-                    <a href="https://github.com/yibeigen/WeChat-Publisher" target="_blank" rel="noopener noreferrer">yibeigen/WeChat-Publisher</a>
-                </p>
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px;line-height:1.7;">
+                    <span>
+                        GitHub：
+                        <a href="https://github.com/yibeigen/WeChat-Publisher" target="_blank" rel="noopener noreferrer">yibeigen/WeChat-Publisher</a>
+                    </span>
+                    <span style="color:var(--archive-border-strong);">|</span>
+                    <span>当前版本：<b id="about-current-version">读取中…</b></span>
+                    <button type="button" id="about-check-update-btn" class="archive-btn archive-btn-secondary archive-btn-sm">检查更新</button>
+                    <span id="about-update-status" style="font-size:12.5px;color:var(--archive-text-secondary);"></span>
+                </div>
 
                 <!-- 作者名片入口：整块可点击，点击后弹出联系方式与二维码。
                      做成入口而不是直接把二维码铺在页面上，是为了让「关于」页保持紧凑 ——
@@ -260,6 +266,38 @@
                 </p>
             </div>
         `;
+
+        const checkBtn = document.getElementById("about-check-update-btn");
+        if (checkBtn) {
+            checkBtn.addEventListener("click", function () {
+                if (window.Updater) window.Updater.check(true);
+            });
+        }
+        // 回填当前版本号和最近一次检查结果（切回「关于」页时不丢状态）
+        if (window.Updater) {
+            const cur = window.Updater.getCurrentVersion();
+            const verEl = document.getElementById("about-current-version");
+            if (cur && verEl) verEl.textContent = `v${cur}`;
+            const info = window.Updater.getLatestInfo();
+            const stEl = document.getElementById("about-update-status");
+            if (info && stEl) {
+                if (info.has_update) {
+                    stEl.textContent = `发现新版本 v${info.latest_version}`;
+                    stEl.style.color = "#d97706";
+                } else if (!info.error) {
+                    stEl.textContent = "已是最新版本";
+                    stEl.style.color = "#10b981";
+                }
+            } else if (!cur) {
+                fetch("/api/version/info")
+                    .then((r) => r.json())
+                    .then((d) => {
+                        const el = document.getElementById("about-current-version");
+                        if (el && d && d.current_version) el.textContent = `v${d.current_version}`;
+                    })
+                    .catch(() => {});
+            }
+        }
     };
 
     /* ── 暴露给 HTML 内联事件调用 ───────────────────────────────

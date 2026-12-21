@@ -65,19 +65,22 @@
      * 创建单个 RSS 卡片
      */
     function createRssCard(account) {
-        const feedUrl = `${window.location.origin}/api/articles/rss/${account.fakeid}`;
+        const encodedId = encodeURIComponent(account.fakeid || "");
+        const feedUrl = `${window.location.origin}/api/articles/rss/${encodedId}`;
+        const safeFeedUrl = escapeHtml(feedUrl);
+        const safeLogo = escapeHtml(account.round_head_img || account.image || DEFAULT_LOGO);
         const card = document.createElement("div");
         card.className = "archive-account-item";
 
         card.innerHTML = `
-            <img src="${account.round_head_img || account.image || DEFAULT_LOGO}" alt="" onerror="this.src='${DEFAULT_LOGO}'">
+            <img src="${safeLogo}" alt="" onerror="this.src='${DEFAULT_LOGO}'">
             <div class="archive-account-meta">
                 <p class="archive-account-item-title" title="${escapeHtml(account.nickname)}">${escapeHtml(account.nickname)}</p>
-                <p class="archive-account-item-desc" style="font-family:monospace;word-break:break-all;">${feedUrl}</p>
+                <p class="archive-account-item-desc" style="font-family:monospace;word-break:break-all;">${safeFeedUrl}</p>
             </div>
             <div class="archive-account-actions">
                 <button class="archive-btn archive-btn-primary archive-btn-sm btn-copy-rss">复制链接</button>
-                <a class="archive-btn archive-btn-secondary archive-btn-sm" href="${feedUrl}" target="_blank" rel="noopener noreferrer">预览</a>
+                <a class="archive-btn archive-btn-secondary archive-btn-sm" href="${safeFeedUrl}" target="_blank" rel="noopener noreferrer">预览</a>
             </div>
         `;
 

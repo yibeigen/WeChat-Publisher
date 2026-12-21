@@ -48,8 +48,9 @@ def compress_image_file(file_path: Path, max_width: int = THUMB_MAX_WIDTH, quali
             new_h = int(h * max_width / w)
             im = im.resize((max_width, new_h), Image.LANCZOS)
 
-        # RGBA/P 透明通道转 RGB 后存 JPEG（白底），避免 JPEG 不支持透明报错
-        target = file_path.with_suffix(".jpg")
+        # 先写入临时文件，避免原图已是 .jpg 时在比较大小之前就把原文件覆盖掉
+        final_target = file_path.with_suffix(".jpg")
+        tmp_target = file_path.with_name(file_path.stem + ".__cmp__.jpg")
         if im.mode in ("RGBA", "P", "LA"):
             background = Image.new("RGB", im.size, (255, 255, 255))
             if im.mode in ("P", "LA"):
@@ -59,16 +60,17 @@ def compress_image_file(file_path: Path, max_width: int = THUMB_MAX_WIDTH, quali
         elif im.mode != "RGB":
             im = im.convert("RGB")
 
-        im.save(target, format="JPEG", quality=quality, optimize=True)
+        im.save(tmp_target, format="JPEG", quality=quality, optimize=True)
 
         # 只有压缩后确实更小才替换原文件
-        if target.exists() and target.stat().st_size < file_path.stat().st_size:
-            if target != file_path and file_path.exists():
+        if tmp_target.exists() and tmp_target.stat().st_size < file_path.stat().st_size:
+            tmp_target.replace(final_target)
+            if final_target != file_path and file_path.exists():
                 file_path.unlink()
-            return target
+            return final_target
         # 压缩无收益：保留原文件，删除临时 jpg
-        if target != file_path and target.exists():
-            target.unlink()
+        if tmp_target.exists():
+            tmp_target.unlink()
         return file_path
     except Exception as e:
         logger.debug("[own_export.image] 压缩失败 %s: %s", file_path, e)

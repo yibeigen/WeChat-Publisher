@@ -17,7 +17,10 @@
 
 from flask import Blueprint, jsonify, request
 
-from backend.wechat_client import sniffer_manager
+try:
+    from backend.wechat_client import sniffer_manager
+except ImportError:
+    sniffer_manager = None
 from backend.wechat_auth import get_client_auth_status
 
 # 蓝图挂载前缀：/api/wechat/credential/xxx
@@ -45,6 +48,9 @@ def start_sniffing():
             timeout = 120
         timeout = max(30, min(600, timeout))
 
+        if sniffer_manager is None:
+            return jsonify({"phase": "error", "message": "当前版本未包含微信客户端抓包模块，请使用微信读书通道或导入数据包"}), 501
+
         status = sniffer_manager.start(timeout=timeout)
         return jsonify(status)
     except Exception as e:
@@ -56,6 +62,8 @@ def start_sniffing():
 def sniffing_status():
     """轮询嗅探状态（前端倒计时与提示文案的数据源）"""
     try:
+        if sniffer_manager is None:
+            return jsonify({"phase": "idle", "available": False, "message": "当前版本未包含微信客户端抓包模块"})
         return jsonify(sniffer_manager.get_status())
     except Exception as e:
         return jsonify({"phase": "error", "message": f"获取状态失败: {e}"}), 500
@@ -65,6 +73,8 @@ def sniffing_status():
 def stop_sniffing():
     """手动停止嗅探并还原系统代理（保证网络立即恢复正常）"""
     try:
+        if sniffer_manager is None:
+            return jsonify({"phase": "idle", "message": "当前版本未包含微信客户端抓包模块"})
         sniffer_manager.stop(reason="用户手动停止")
         return jsonify(sniffer_manager.get_status())
     except Exception as e:
@@ -88,6 +98,8 @@ def credential_info():
 def launch_capture_driver():
     """纯自研轻量凭据嗅探服务一键启动适配"""
     try:
+        if sniffer_manager is None:
+            return jsonify({"success": False, "message": "当前版本未包含微信客户端抓包模块"}), 501
         status = sniffer_manager.start(timeout=180)
         return jsonify({
             "success": True,

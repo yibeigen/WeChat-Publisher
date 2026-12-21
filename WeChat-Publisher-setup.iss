@@ -6,7 +6,7 @@
 ; ============================================================
 
 #define MyAppName "WeChat-Publisher"
-#define MyAppVersion "1.0.3"
+#define MyAppVersion "1.0.4"
 #define MyAppPublisher "艺杯羹 (@yibeigen)"
 #define MyAppURL "https://github.com/yibeigen/WeChat-Publisher"
 #define MyAppExeName "WeChat-Publisher.exe"

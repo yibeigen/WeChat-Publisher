@@ -59,14 +59,24 @@ class RssScheduler:
 
     @staticmethod
     def _is_legacy_fakeid(fakeid: str) -> bool:
+        """判断是否为无法识别的无效旧 ID（保留合法的 MP_WXS_<数字>、纯数字 UIN 与 Base64 __biz）"""
         if not fakeid:
             return True
         fid = str(fakeid).strip()
-        if fid.endswith("="):
-            return True
-        if not fid.startswith("MP_WXS_") and len(fid) >= 16 and not fid.isdigit():
-            return True
-        return False
+        if not fid or fid.startswith("IMP_"):
+            return False
+        if fid.isdigit():
+            return False
+        try:
+            from backend.accounts import biz_to_book_id, is_valid_weread_book_id
+            if is_valid_weread_book_id(fid):
+                return False
+            if is_valid_weread_book_id(biz_to_book_id(fid)):
+                return False
+        except Exception:
+            if fid.startswith("MP_WXS_") or fid.endswith("="):
+                return False
+        return True
 
     def get_subscriptions(self) -> list:
         raw_subs = load_json(RSS_SUBSCRIPTIONS_FILE, [])
@@ -586,8 +596,8 @@ class RssScheduler:
             
             try:
                 for page_idx in range(max_pages):
-                    # _fetch_articles_page 现在返回四元组，新增 consumed（本页实际消费的原始条目数）
-                    page_articles, _total, _can, consumed = _fetch_articles_page(fakeid, begin=begin, count=count)
+                    # _fetch_articles_page 返回五元组 (articles, total, can_continue, consumed, channel)
+                    page_articles, _total, _can, consumed, *_rest = _fetch_articles_page(fakeid, begin=begin, count=count)
                     if not page_articles:
                         break
                     

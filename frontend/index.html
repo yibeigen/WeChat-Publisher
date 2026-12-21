@@ -11,9 +11,9 @@
     <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
     <link href="https://fonts.loli.net/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <noscript><link href="https://fonts.loli.net/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
-    <link rel="stylesheet" href="/css/style.css?v=20261021_25">
-    <link rel="stylesheet" href="/css/wechat-theme.css?v=20261021_25">
-    <link rel="stylesheet" href="/css/archive-theme.css?v=20261021_25">
+    <link rel="stylesheet" href="/css/style.css?v=20261221_01">
+    <link rel="stylesheet" href="/css/wechat-theme.css?v=20261221_01">
+    <link rel="stylesheet" href="/css/archive-theme.css?v=20261221_01">
 </head>
 <body class="wechat-theme">
     <div id="app" class="archive-app">
@@ -39,6 +39,12 @@
                     <button class="archive-header-btn" id="archive-license-btn" title="软件授权激活">
                         <span id="archive-license-icon">🔑</span>
                         <span id="archive-license-text">软件激活</span>
+                    </button>
+                    <!-- 软件检查更新按钮（启动自动静默检查，点击手动检查/查看更新弹窗） -->
+                    <button class="archive-header-btn" id="archive-update-btn" title="检查 GitHub 新版本" style="position:relative;">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                        <span id="archive-update-text">检查更新</span>
+                        <span id="archive-update-dot" style="display:none;width:8px;height:8px;border-radius:50%;background:#ef4444;position:absolute;top:-3px;right:-3px;"></span>
                     </button>
                     <!-- GitHub -->
                     <!-- GitHub：指向本项目自己的仓库（WeChat-Publisher） -->
@@ -90,18 +96,19 @@
     </div>
 
     <!-- 公共工具 JS -->
-    <script src="/js/utils/toast.js?v=20261021_25"></script>
-    <script src="/js/utils/modal.js?v=20261021_25"></script>
-    <script src="/js/utils/license.js?v=20261021_25"></script>
-    <script src="/js/api.js?v=20261021_25"></script>
+    <script src="/js/utils/toast.js?v=20261221_03"></script>
+    <script src="/js/utils/modal.js?v=20261221_03"></script>
+    <script src="/js/utils/license.js?v=20261221_03"></script>
+    <script src="/js/utils/updater.js?v=20261221_03"></script>
+    <script src="/js/api.js?v=20261221_03"></script>
 
     <!-- 微信公众号核心页面组件 -->
-    <script src="/js/components/accounts.js?v=20261021_25"></script>
-    <script src="/js/components/articles.js?v=20261021_25"></script>
-    <script src="/js/components/rss.js?v=20261021_25"></script>
-    <script src="/js/components/about.js?v=20261021_25"></script>
+    <script src="/js/components/accounts.js?v=20261221_03"></script>
+    <script src="/js/components/articles.js?v=20261221_03"></script>
+    <script src="/js/components/rss.js?v=20261221_03"></script>
+    <script src="/js/components/about.js?v=20261221_03"></script>
 
-    <script src="/js/router.js?v=20261021_25"></script>
-    <script src="/js/app.js?v=20261021_25"></script>
+    <script src="/js/router.js?v=20261221_03"></script>
+    <script src="/js/app.js?v=20261221_03"></script>
 </body>
 </html>

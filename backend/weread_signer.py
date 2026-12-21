@@ -192,16 +192,32 @@ def activate_terminal_session(headers: dict, session=None) -> bool:
     """
     通过逆向微信读书 APK (AppService.mobileSync) 确定的移动端在线会话激活步骤:
     向微信读书服务端发起 POST /mobileSync 汇报移动终端同步态，
-    将新旧账号的服务端会话通道从未激活态转变为在线活跃态，彻底解除 /mp/chapters 和 store/search 的 499 (-2041) 拦截。
+    尝试将服务端会话通道从未激活态转变为在线活跃态。
+    返回 True 仅当 mobileSync 实际返回 HTTP 200 且不含业务错误码。
     """
     try:
-        h = dict(headers)
+        h = dict(headers or {})
+        # 清洗非法 None 值，防止拼出 wr_skey=None
+        vid = str(h.get("vid") or "").strip()
+        token = str(h.get("accessToken") or "").strip()
+        skey = str(h.get("skey") or "").strip()
+        if not skey or skey == "None":
+            skey = token
+        if skey:
+            h["skey"] = skey
+        if vid and skey and ("None" in str(h.get("Cookie") or "") or not h.get("Cookie")):
+            h["Cookie"] = f"wr_vid={vid}; wr_skey={skey}"
+
         # 移除 WeRead 特定 UA 避免网关设备指纹误判
         if "User-Agent" not in h or "WeRead/" in h.get("User-Agent", ""):
             h["User-Agent"] = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         h["Content-Type"] = "application/json; charset=UTF-8"
 
-        s = session or requests.Session()
+        if session is not None:
+            s = session
+        else:
+            s = requests.Session()
+            s.trust_env = False
 
         # 1. 核心步骤：调用 mobileSync 激活服务端通道
         u_mobile_sync = "https://i.weread.qq.com/mobileSync"
@@ -216,7 +232,17 @@ def activate_terminal_session(headers: dict, session=None) -> bool:
             "preferTab": 1, "localBrowseTab": "", "localCommunityTab": ""
         }
         resp = s.post(u_mobile_sync, json=payload, headers=h, timeout=8)
-        print(f"[TERMINAL SYNC] mobileSync status={resp.status_code}")
+        print(f"[TERMINAL SYNC] mobileSync status={resp.status_code}", flush=True)
+        if resp.status_code != 200:
+            print(f"[TERMINAL SYNC] mobileSync failed: HTTP {resp.status_code} {resp.text[:160]}", flush=True)
+            return False
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and body.get("errcode") not in (None, 0):
+                print(f"[TERMINAL SYNC] mobileSync errcode={body.get('errcode')} errmsg={body.get('errmsg')}", flush=True)
+                return False
+        except Exception:
+            pass
 
         # 2. 辅助同步基础书架与公众号索引
         u_shelf = "https://i.weread.qq.com/shelf/sync?synckey=0"
@@ -225,10 +251,10 @@ def activate_terminal_session(headers: dict, session=None) -> bool:
         u_mpl = "https://i.weread.qq.com/mp/list?listType=0&count=50&synckey=0"
         s.get(u_mpl, headers=h, timeout=6)
 
-        print("[TERMINAL SYNC] Successfully activated mobile online sync session via AppService.mobileSync!")
+        print("[TERMINAL SYNC] Successfully activated mobile online sync session via AppService.mobileSync!", flush=True)
         return True
     except Exception as e:
-        print(f"[TERMINAL SYNC ERROR] {e}")
+        print(f"[TERMINAL SYNC ERROR] {e}", flush=True)
         return False
 
 

@@ -410,7 +410,7 @@
 
         // 复制 RSS 链接
         card.querySelector(".btn-copy-rss").addEventListener("click", function () {
-            const url = `${window.location.origin}/api/articles/rss/${account.fakeid}`;
+            const url = `${window.location.origin}/api/articles/rss/${encodeURIComponent(account.fakeid || "")}`;
             copyText(url, "RSS 链接已复制");
         });
 

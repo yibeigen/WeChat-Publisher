@@ -10,12 +10,15 @@ import time
 import uuid
 import random
 import hashlib
+import logging
 import threading
 import urllib.request
 import urllib.parse
 import ssl
 from pathlib import Path
 from flask import Blueprint, jsonify, request
+
+logger = logging.getLogger(__name__)
 
 from backend.config import (
     CONFIG_FILE, DATA_DIR, load_json, save_json,
@@ -147,22 +150,25 @@ def _background_poll_login(uuid_val: str, device_profile: dict):
             errcode = res.get('wx_errcode') if 'wx_errcode' in res else res.get('errcode')
 
             if errcode == 405:
-                # 授权成功！
+                # 授权成功！注意：必须先标记为 exchanging，等换票入库真正完成后再置为 success，
+                # 防止前端轮询在入库前误判成功并提前关窗（若换票失败还能准确回传 failed）。
                 wx_code = res.get('wx_code')
-                _set_login_state("success", "授权成功，正在初始化微信读书会话...", 90)
+                _set_login_state("exchanging", "授权成功，正在初始化微信读书会话...", 90, uuid_val=uuid_val)
                 try:
                     login_info = exchange_weread_token(wx_code, device_profile=device_profile)
                     user = login_info.get("user", {})
                     vid = login_info.get("vid")
-                    if not vid or not login_info.get("accessToken"):
+                    access_token = login_info.get("accessToken") or ""
+                    skey = login_info.get("skey") or access_token
+                    if not vid or not access_token:
                         raise RuntimeError(f"换取微信读书凭据失败: {login_info}")
 
-                    # 写入账号池并持久化绑定独立设备指纹
+                    # 写入账号池并持久化绑定独立设备指纹（保证 skey 永不为 None）
                     saved_acc = account_pool.add_or_update({
                         "vid": str(vid),
-                        "accessToken": login_info.get("accessToken"),
-                        "refreshToken": login_info.get("refreshToken"),
-                        "skey": login_info.get("skey"),
+                        "accessToken": access_token,
+                        "refreshToken": login_info.get("refreshToken") or "",
+                        "skey": skey,
                         "deviceId": login_info.get("deviceId"),
                         "deviceName": login_info.get("deviceName"),
                         "installId": login_info.get("installId"),
@@ -171,43 +177,49 @@ def _background_poll_login(uuid_val: str, device_profile: dict):
                         "avatar": user.get("avatar", ""),
                     })
 
-                    # 立即模拟真机在线同步会话 (shelf/sync 与 mp/list)，完成新设备在线态激活
+                    # 立即模拟真机在线同步会话 (mobileSync + shelf/sync + mp/list)，完成新设备在线态激活
                     try:
                         from backend.weread_signer import activate_terminal_session
                         auth_h = {
-                            "accessToken": login_info.get("accessToken"),
+                            "accessToken": access_token,
+                            "skey": skey,
                             "vid": str(vid),
-                            "basekey": login_info.get("accessToken"),
+                            "basekey": access_token,
                             "deviceId": login_info.get("deviceId"),
                             "User-Agent": login_info.get("userAgent", APP_HEADERS['User-Agent']),
-                            "Cookie": f"wr_vid={vid}; wr_skey={login_info.get('skey')}"
+                            "Cookie": f"wr_vid={vid}; wr_skey={skey}"
                         }
                         activate_terminal_session(auth_h, session=s)
                     except Exception as ex:
                         logger.debug("登录后激活终端会话异常: %s", ex)
 
                     logger.info("微信扫码登录入库成功: %s (VID: %s, 绑定设备: %s)", saved_acc.get("nickname"), vid, saved_acc.get("deviceName"))
-                    _set_login_state("success", f"登录成功！欢迎，{user.get('name', '微信读书用户')}（已绑定专属设备：{saved_acc.get('deviceName')}）", 100)
+                    _set_login_state(
+                        "success",
+                        f"登录成功！欢迎，{user.get('name', '微信读书用户')}（已绑定专属设备：{saved_acc.get('deviceName')}）",
+                        100,
+                        uuid_val=uuid_val,
+                    )
                     return
                 except Exception as e:
                     logger.exception("扫码登录换票入库异常: %s", e)
-                    _set_login_state("failed", f"登录入库失败: {e}", 0)
+                    _set_login_state("failed", f"登录入库失败: {e}", 0, uuid_val=uuid_val)
                     return
 
             elif errcode == 404:
-                _set_login_state("scanned", "已扫码，请在手机微信上点击确认登录", 60)
+                _set_login_state("scanned", "已扫码，请在手机微信上点击确认登录", 60, uuid_val=uuid_val)
             elif errcode == 408:
                 # 继续等待
                 pass
             elif errcode in (402, 403):
-                _set_login_state("expired", "二维码已过期，请点击重新刷新二维码", 0)
+                _set_login_state("expired", "二维码已过期，请点击重新刷新二维码", 0, uuid_val=uuid_val)
                 return
         except Exception as e:
             # 超时重试
             time.sleep(1)
 
     if not _poll_stop_event.is_set():
-        _set_login_state("expired", "扫码超时，请重新刷新二维码", 0)
+        _set_login_state("expired", "扫码超时，请重新刷新二维码", 0, uuid_val=uuid_val)
 
 
 
@@ -235,6 +247,8 @@ def get_status():
                     "avatar": last_acc.get("avatar", ""),
                     "vid": last_acc.get("vid", ""),
                     "status": last_acc.get("status", ""),
+                    "last_errcode": last_acc.get("last_errcode"),
+                    "last_error": last_acc.get("last_error"),
                 },
                 "cooldown_until": last_acc.get("cooldown_until", 0),
                 "pool_summary": account_pool.get_summary(),
@@ -327,12 +341,10 @@ def logout():
     _poll_stop_event.set()
 
     removed = 0
-    for acc in account_pool.list_accounts():
-        # 指定了 vid 就只退出这一个账号
+    accounts = account_pool.list_accounts()
+    for acc in accounts:
+        # 指定了 vid 就只退出这一个账号（无论其是否处于冷却态）
         if target_vid and str(acc.get("vid", "")) != target_vid:
-            continue
-        # 没指定 vid 时只移除可用账号，保留冷却/失效记录方便排查
-        if not target_vid and acc.get("status") != "active":
             continue
         if account_pool.remove(acc.get("id")):
             removed += 1
@@ -341,6 +353,20 @@ def logout():
     return jsonify({
         "message": f"已退出登录，移除 {removed} 个账号" if removed else "没有可退出的账号",
         "removed": removed,
+        "pool_summary": account_pool.get_summary(),
+    })
+
+
+@auth_bp.route("/clear-cooldown", methods=["POST"])
+def clear_cooldown():
+    """手动清除本地保护性冷却（例如用户已在手机微信读书 App 激活账号，或切换了网络/关闭了代理后立即重试）"""
+    data = request.get_json(silent=True) or {}
+    target_vid = str(data.get("vid", "")).strip()
+    revived = account_pool.clear_cooldown(vid=target_vid)
+    return jsonify({
+        "success": True,
+        "revived": revived,
+        "message": f"已清除 {revived} 个账号的本地冷却计时，可立即重试同步" if revived else "当前没有处于冷却中的账号",
         "pool_summary": account_pool.get_summary(),
     })
 

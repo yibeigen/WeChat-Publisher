@@ -309,9 +309,21 @@ def auto_match_or_create_account(fakeid: str = "", author_name: str = "") -> Dic
         name_for_id = clean_author or f"import_{int(time.time())}"
         fakeid = "IMP_" + hashlib.md5(name_for_id.encode("utf-8")).hexdigest()[:12]
 
+    # 仅在 fakeid 可合法解码为微信官方纯数字 UIN 时生成 MP_WXS_<数字> bookId，
+    # 避免再写入 MP_WXS_<hex> 之类的伪造 ID 导致微信读书接口静默返回空或报错 -2003
+    real_book_id = ""
+    if not str(fakeid).startswith("IMP_"):
+        try:
+            from backend.accounts import biz_to_book_id, is_valid_weread_book_id
+            candidate_bid = biz_to_book_id(fakeid)
+            if is_valid_weread_book_id(candidate_bid):
+                real_book_id = candidate_bid
+        except Exception:
+            pass
+
     new_acc = {
         "fakeid": fakeid,
-        "bookId": f"MP_WXS_{hashlib.md5(fakeid.encode('utf-8')).hexdigest()[:10]}",
+        "bookId": real_book_id,
         "nickname": clean_author or "导入的公众号",
         "alias": fakeid,
         "round_head_img": "",

@@ -10,6 +10,7 @@ import json
 import time
 import re
 import urllib.parse
+import uuid
 import threading
 import requests as req
 import shutil
@@ -28,15 +29,74 @@ from backend.config import (
     normalize_wechat_url, get_default_wechat_ua
 )
 from backend.account_pool import borrow_session, borrow_weread_session, account_pool, get_weread_session
-from backend.accounts import biz_to_book_id
-# 微信客户端全量通道（profile_ext）：有凭证时优先走这里，可抓取公众号全量历史文章
-from backend.wechat_client import has_client_credential, fetch_articles_via_profile_ext
+from backend.accounts import biz_to_book_id, is_valid_weread_book_id
+# 微信客户端全量通道（profile_ext）：开源版仓库不包含 wechat_client 模块，改为可选导入
+try:
+    from backend.wechat_client import has_client_credential, fetch_articles_via_profile_ext
+except ImportError:
+    def has_client_credential():
+        return False
+    def fetch_articles_via_profile_ext(*args, **kwargs):
+        raise RuntimeError("当前版本未包含微信客户端抓包模块")
 
 articles_bp = Blueprint("articles", __name__, url_prefix="/api/articles")
 
-# 下载进度管理
+# 下载进度管理 & 历史文件并发锁
 _download_tasks = {}
 _download_lock = threading.Lock()
+_history_lock = threading.Lock()
+
+
+def _safe_account_dirname(name: str, fallback: str = "unknown") -> str:
+    """清理公众号目录名，防止 ../ 路径穿越或非法字符"""
+    raw = str(name or "").strip()
+    raw = raw.replace("/", "_").replace("\\", "_")
+    raw = re.sub(r'[<>:"|?*\x00-\x1f]', "_", raw)
+    raw = raw.strip(" .")
+    if not raw or raw in (".", ".."):
+        return fallback
+    return raw
+
+
+def _is_within_dir(target: Path, base: Path) -> bool:
+    """严格判断 target 是否位于 base 目录内部（杜绝同前缀目录绕过漏洞）"""
+    try:
+        t_res = target.resolve()
+        b_res = base.resolve()
+        return t_res == b_res or b_res in t_res.parents
+    except Exception:
+        return False
+
+
+def _save_history_locked(history: list):
+    """线程安全保存下载历史"""
+    with _history_lock:
+        save_json(DOWNLOAD_HISTORY_FILE, history)
+
+
+def _prune_old_tasks(max_finished: int = 100, max_age_sec: int = 3600):
+    """清理过期的已完成任务，防止 _download_tasks 长期运行导致内存泄漏"""
+    now = time.time()
+    with _download_lock:
+        finished = [
+            (tid, float(t.get("end_time") or t.get("start_time") or 0))
+            for tid, t in _download_tasks.items()
+            if t.get("status") in ("completed", "failed", "cancelled")
+        ]
+        for tid, ts in finished:
+            if ts and (now - ts) > max_age_sec:
+                _download_tasks.pop(tid, None)
+        remaining = sorted(
+            (
+                (tid, float(t.get("end_time") or t.get("start_time") or 0))
+                for tid, t in _download_tasks.items()
+                if t.get("status") in ("completed", "failed", "cancelled")
+            ),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        for tid, _ in remaining[max_finished:]:
+            _download_tasks.pop(tid, None)
 
 
 def _get_session():
@@ -181,16 +241,61 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
 
     book_id = biz_to_book_id(fakeid)
     if not book_id:
-        raise RuntimeError(f"无效的公众号标识: {fakeid}")
+        raise ValueError(f"无效的公众号标识: {fakeid}")
+    if not is_valid_weread_book_id(book_id):
+        raise ValueError(
+            f"公众号标识格式无效（当前解析为「{book_id}」，并非微信读书要求的 MP_WXS_数字格式）。"
+            f"这会导致接口返回参数格式错误 (-2003)，并非频率限流。"
+            f"请回到「公众号管理」，粘贴该公众号任意一篇文章的链接重新建档后再同步。"
+        )
 
     s = get_weread_session()
 
+    # 严格区分各类 499 业务错误码，不再把 -2041/-2013/-2003 统统伪装成 -2014 频率限流
+    rate_limited_accounts = []
+    verify_required_accounts = []
+    other_blocked_errors = []
+    chapters_http_ok = False
+    chapters_blocked = False
+
+    def _build_cooldown_message(acc_info: dict, acc_id: str) -> str:
+        remain = max(0, int(acc_info.get("cooldown_until", 0) - time.time()))
+        remain_min = max(1, (remain + 59) // 60)
+        nick = acc_info.get("nickname") or acc_id
+        errcode = acc_info.get("last_errcode")
+        last_err = str(acc_info.get("last_error") or "").strip()
+
+        if errcode == -2041 or "-2041" in last_err:
+            return (
+                f"微信读书服务端要求安全激活/人工验证（errcode=-2041），账号「{nick}」本地暂停约 {remain_min} 分钟。"
+                f"注意：这不是 -2014 频率限流！请在手机微信读书 App 中搜索任意公众号并点开阅读一篇文章（完成可能出现的安全验证），"
+                f"然后点击下方「清除冷却并重试」；或点「切换账号」扫码登录其他微信号。"
+            )
+        if errcode == -2014 or "2014" in last_err or errcode == 429:
+            return (
+                f"微信读书服务端对文章接口触发频率限流（errcode={errcode or -2014}），账号「{nick}」"
+                f"已进入保护性冷却（本地计时剩余约 {remain_min} 分钟）。"
+                f"⚠ 本地计时只是保护节流，不代表服务端已解除限流，服务端窗口通常更长（严重时可能持续 24~72 小时）。"
+                f"建议：先在「切换账号」中真正扫码新增另一个有阅读历史的微信号（或先退出旧号再扫码）；"
+                f"若确认已解除，可点击「清除冷却并重试」。"
+            )
+        detail = last_err or f"errcode={errcode or '未知'}"
+        return (
+            f"微信读书接口拒绝了账号「{nick}」的请求（{detail}，本地暂停约 {remain_min} 分钟）。"
+            f"这可能不是频率限流，请先在手机微信读书 App 内确认能否正常打开公众号文章；"
+            f"也可点击「清除冷却并重试」或「切换账号」扫码登录其他微信号。"
+        )
+
     def _do_get(url: str):
-        """内部请求函数：遇到 401 自动静默续期并重试，遇到 499 自动标记频控并尝试轮询账号池下一账号"""
+        """内部请求函数：遇到 401 自动静默续期并重试，遇到 499 按真实 errcode 分类并轮换账号池"""
         last_resp = None
         last_h = None
         last_acc = None
-        for att in range(2):
+        tried_acc_ids = set()
+        pool_snap = account_pool.get_status() if hasattr(account_pool, "get_status") else None
+        max_attempts = max(2, min(4, len((pool_snap or {}).get("accounts") or []) + 1))
+
+        for att in range(max_attempts):
             try:
                 acc_id, vid, tok, h = borrow_weread_session()
             except RuntimeError as e:
@@ -198,26 +303,17 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
             last_h = h
             last_acc = acc_id
 
-            # 关键防抖：如果借到的账号当前正处于冷却期（说明唯一账号刚被限流），
-            # 直接抛出明确错误，不再发起请求。否则会形成
-            # "冷却到期→立刻请求→再次499→冷却再延长" 的恶性循环，账号永远缓不过来。
+            # 关键防抖：借到的账号处于冷却期（说明账号池已无可用 active 账号），
+            # 按真实 errcode 直接报错，不再打接口加深惩罚。
             pool_snapshot = account_pool.get_status() if hasattr(account_pool, "get_status") else None
             if pool_snapshot:
                 acc_info = next((a for a in pool_snapshot.get("accounts", []) if a.get("id") == acc_id), None)
                 if acc_info and acc_info.get("status") == "cooldown":
-                    remain = max(0, int(acc_info.get("cooldown_until", 0) - time.time()))
-                    # 【精准提示·2026-10-21】此前写"约 N 秒后恢复"是误导：
-                    # 本地冷却倒计时只是"保护性节流计时"，并不等于微信读书服务端已解除限流，
-                    # 服务端的限流窗口通常远长于本地冷却时间。用户按旧文案倒计时到点再点，
-                    # 只会立刻再次 499 并延长冷却，形成"等到了还是不行"的错觉。
-                    remain_min = max(1, (remain + 59) // 60)
-                    raise RuntimeError(
-                        f"微信读书服务端对文章接口触发频率限流，账号「{acc_info.get('nickname', acc_id)}」"
-                        f"已进入保护性冷却（本地计时剩余约 {remain_min} 分钟）。"
-                        f"⚠ 本地计时只是保护节流，不代表服务端已解除限流，服务端窗口通常更长。"
-                        f"建议：完全静默 30~60 分钟（期间不要反复点击同步）；"
-                        f"若长时间仍失败，请在右上角「切换账号」扫码登录另一个微信号。"
-                    )
+                    raise RuntimeError(_build_cooldown_message(acc_info, acc_id))
+
+            if att > 0 and acc_id in tried_acc_ids and last_resp is not None and last_resp.status_code != 401:
+                break
+            tried_acc_ids.add(acc_id)
 
             try:
                 r = s.get(url, headers=h, timeout=10)
@@ -234,30 +330,72 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
                     except Exception:
                         pass
                     err_c = err_json.get("errcode")
-                    err_m = str(err_json.get("errmsg") or "")
+                    err_m = str(err_json.get("errmsg") or "").strip()
+
+                    if err_c == -2003:
+                        raise ValueError(
+                            f"微信读书接口返回参数格式错误 (-2003: {err_m or '参数格式错误'})，"
+                            f"bookId={book_id}。这不是频率限流，请重新粘贴该公众号文章链接建档。"
+                        )
+
+                    if err_c in (-2012, -2010):
+                        print(f"[_fetch_articles_page] 账号 [{acc_id}] 499({err_c} {err_m})，按会话过期触发自动续期...", flush=True)
+                        account_pool.report(acc_id, status_code=401, ret=err_c, error_msg=err_m)
+                        time.sleep(0.5)
+                        continue
+
                     if err_c == -2041 or "2041" in err_m:
-                        print(f"[_fetch_articles_page] 账号 [{acc_id}] 触发终端会话未激活 (-2041)，调用 activate_terminal_session 模拟真机同步...", flush=True)
+                        print(f"[_fetch_articles_page] 账号 [{acc_id}] 触发安全激活/验证 (-2041 {err_m})，尝试 mobileSync...", flush=True)
                         from backend.weread_signer import activate_terminal_session
                         if activate_terminal_session(h, session=s):
                             try:
                                 r_retry = s.get(url, headers=h, timeout=10)
                                 if r_retry.status_code == 200:
-                                    print(f"[_fetch_articles_page] 账号 [{acc_id}] 移动端会话同步激活成功，重试请求通过！", flush=True)
+                                    print(f"[_fetch_articles_page] 账号 [{acc_id}] mobileSync 激活成功，重试通过！", flush=True)
                                     return r_retry, h, acc_id
+                                last_resp = r_retry
+                                try:
+                                    retry_json = r_retry.json()
+                                    err_c = retry_json.get("errcode", err_c)
+                                    err_m = str(retry_json.get("errmsg") or err_m).strip()
+                                except Exception:
+                                    pass
                             except Exception as ex:
                                 logger.debug("重试请求异常: %s", ex)
-                        print(f"[_fetch_articles_page] 账号 [{acc_id}] 激活后仍受限，自动轮换账号池备用账号...", flush=True)
-                        account_pool.report(acc_id, status_code=499, ret=-2041, error_msg="微信读书需安全激活 (-2041)：请在手机微信读书App中打开任意公众号阅读一次以激活")
-                    else:
-                        print(f"[_fetch_articles_page] 账号 [{acc_id}] 遇到 499 频控限制 ({err_c} {err_m})，自动轮换账号池备用账号...", flush=True)
-                        # 记录频控账号，最终用于生成明确的错误提示（而不是静默返回空列表）
+                        if acc_id not in verify_required_accounts:
+                            verify_required_accounts.append(acc_id)
+                        account_pool.report(
+                            acc_id,
+                            status_code=499,
+                            ret=-2041,
+                            error_msg=f"微信读书需安全激活 (-2041: {err_m or '请在手机微信读书 App 中打开任意公众号阅读一次'})",
+                        )
+                    elif err_c == -2014 or "2014" in err_m:
+                        print(f"[_fetch_articles_page] 账号 [{acc_id}] 遇到 499 频率限流 ({err_c} {err_m})...", flush=True)
                         if acc_id not in rate_limited_accounts:
                             rate_limited_accounts.append(acc_id)
-                        account_pool.report(acc_id, status_code=499, ret=err_c, error_msg=f"微信读书服务端频率限流 ({err_c} 请求频率过高)，账号进入保护性冷却")
-                    # 频控后间隔拉长到 2 秒，避免立刻重试继续加重限制
-                    time.sleep(2.0)
+                        account_pool.report(
+                            acc_id,
+                            status_code=499,
+                            ret=-2014,
+                            error_msg=f"微信读书服务端频率限流 (-2014 {err_m or '请求频率过高'})",
+                        )
+                    else:
+                        msg_detail = f"HTTP 499 errcode={err_c} errmsg={err_m or r.text[:120]}"
+                        print(f"[_fetch_articles_page] 账号 [{acc_id}] 遇到非典型 499: {msg_detail}", flush=True)
+                        other_blocked_errors.append(msg_detail)
+                        account_pool.report(
+                            acc_id,
+                            status_code=499,
+                            ret=err_c,
+                            error_msg=f"微信读书接口拒绝请求 ({msg_detail})",
+                        )
+
+                    time.sleep(1.5)
                     continue
                 return r, h, acc_id
+            except (RuntimeError, ValueError):
+                raise
             except Exception as e:
                 logger.debug("[_fetch_articles_page] 网络异常: %s", e)
                 time.sleep(0.5)
@@ -267,8 +405,6 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
     has_more = False
     active_headers = None
     active_acc_id = None
-    # 记录本次抓取过程中是否遇到过 499 频控，用于最终判断"空结果"的真实原因
-    rate_limited_accounts = []
 
     # ── 1. 优先获取 mp/cover 最新置顶推文 (第一页时优先执行，100% 成功率带 doc_url) ──
     if begin == 0:
@@ -295,8 +431,7 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
                             "item_show_type": 0,
                             "id": rid,
                         })
-        except RuntimeError:
-            # 限流/登录等明确错误必须向上抛出，不能被通用异常处理吞掉
+        except (RuntimeError, ValueError):
             raise
         except Exception as e:
             logger.debug("[_fetch_articles_page] mp/cover 获取异常: %s", e)
@@ -311,32 +446,27 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
         print(f"[_fetch_articles_page] 已达微信读书访问窗口上限 (offset={begin})，此通道无法再提供更多文章", flush=True)
         return articles, begin + len(articles), 0, 0, "weread"
     try:
-        url_chap = f"https://i.weread.qq.com/mp/chapters?bookId={book_id}&count={eff_count}&offset={begin}&pf=android"
+        # 补齐 synckey=0（微信读书部分节点/账号缺省 synckey 会直接返回 499/-2041）
+        url_chap = f"https://i.weread.qq.com/mp/chapters?bookId={book_id}&count={eff_count}&offset={begin}&synckey=0&pf=android"
         resp_chap, h_chap, acc_chap = _do_get(url_chap)
         if resp_chap:
             if resp_chap.status_code == 200:
+                chapters_http_ok = True
                 active_headers = h_chap or active_headers
                 active_acc_id = acc_chap or active_acc_id
                 data = resp_chap.json()
                 raw_items = data.get("data") or data.get("chapters") or data.get("list") or []
-                # 【全量抓取修复·关键二】响应体里根本没有 hasMore 字段
-                # （实测响应顶层字段只有 synckey / clearAll / data）。旧代码写的是
-                # data.get("hasMore", len(raw_items) >= count)：因为本页条数通常小于
-                # count(50)，hasMore 恒为 False，于是 can_continue 恒为 0，前端只翻
-                # 一页就停 —— 这正是"公众号有 1623 篇却只抓到 45 篇"的直接原因。
-                # 正确判据：本页只要有原始条目，就说明后面可能还有；真正的结束
-                # 由"某页返回 0 条"（且未越界）来判定。
                 has_more = len(raw_items) > 0
             elif resp_chap.status_code in (429, 499):
-                print(f"[_fetch_articles_page] mp/chapters 返回 HTTP {resp_chap.status_code}，启用多级聚合引擎安全平滑降级...", flush=True)
-    except RuntimeError:
-        # 限流/登录等明确错误必须向上抛出，不能被通用异常处理吞掉
+                chapters_blocked = True
+                print(f"[_fetch_articles_page] mp/chapters 返回 HTTP {resp_chap.status_code}，尝试安全降级...", flush=True)
+    except (RuntimeError, ValueError):
         raise
     except Exception as e:
         logger.debug("[_fetch_articles_page] mp/chapters 异常: %s", e)
 
-    # ── 3. 备用通道：若推文仍为空，尝试从 article/list 补齐 ──
-    if len(articles) == 0 and len(raw_items) == 0:
+    # ── 3. 备用通道：仅在推文为空且未触发 -2014 频率限流时，尝试从 article/list 补齐 ──
+    if len(articles) == 0 and len(raw_items) == 0 and not rate_limited_accounts:
         try:
             u_alist = f"https://i.weread.qq.com/article/list?bookId={book_id}&synckey=0"
             resp_alist, h_alist, acc_alist = _do_get(u_alist)
@@ -345,8 +475,7 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
                 active_acc_id = acc_alist or active_acc_id
                 al_data = resp_alist.json()
                 raw_items = al_data.get("reviews") or al_data.get("data") or []
-        except RuntimeError:
-            # 限流/登录等明确错误必须向上抛出，不能被通用异常处理吞掉
+        except (RuntimeError, ValueError):
             raise
         except Exception as e:
             logger.debug("[_fetch_articles_page] article/list 备用拉取异常: %s", e)
@@ -406,22 +535,34 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
     total_count = begin + consumed
     can_continue = 1 if has_more else 0
 
-    if active_acc_id:
+    # 仅在 mp/chapters 真正返回 HTTP 200 且未触发拦截时，才上报成功并清零限流计数；
+    # 防止 mp/cover 成功(1篇) 覆盖掉 mp/chapters 刚写入的 499 冷却状态。
+    if active_acc_id and chapters_http_ok and not chapters_blocked:
         account_pool.report(active_acc_id, is_success=True)
 
-    # ── 5. 关键修复：如果所有通道都因 499 频控失败，抛出明确错误 ──
-    # 之前的行为是静默返回空列表，导致前端一直显示"暂无文章"，
-    # 用户完全无法知道真实原因是微信读书接口限流。
-    # 【精准提示·2026-10-21】明确区分"本地冷却倒计时"与"服务端限流窗口"，
-    # 并给出可直接执行的两条出路（静默等待 / 换号扫码），避免用户反复点击加剧限流。
-    if len(articles) == 0 and rate_limited_accounts:
-        raise RuntimeError(
-            "微信读书服务端对文章列表接口触发频率限流（-2014 请求频率过高）。"
-            "说明：账号本身有效，这是服务端按请求频次计数的限流；"
-            "本地冷却倒计时 ≠ 服务端恢复时间，服务端窗口通常更长。"
-            "建议：完全静默 30~60 分钟（期间不要点击同步）后再试；"
-            "若持续失败，请在右上角「切换账号」扫码登录另一个微信号。"
-        )
+    # ── 5. 按真实 499 错误码向上抛错，不再把 -2041/-2013 误报成 -2014 或静默返回空列表 ──
+    if len(articles) == 0:
+        if verify_required_accounts:
+            raise RuntimeError(
+                "微信读书服务端要求安全激活/人工验证（errcode=-2041）。"
+                "说明：这不是 -2014 频率限流！通常是新设备/会话未激活或触发了风控验证。"
+                "请先在手机微信读书 App 中搜索任意公众号并点开阅读一篇文章，完成可能出现的安全验证，"
+                "然后点击下方「清除冷却并重试」；或点击「切换账号」扫码登录其他微信号。"
+            )
+        if rate_limited_accounts:
+            raise RuntimeError(
+                "微信读书服务端对文章列表接口触发频率限流（errcode=-2014 请求频率过高）。"
+                "说明：账号本身有效，这是服务端风控/频控拦截；"
+                "本地冷却倒计时 ≠ 服务端恢复时间，服务端窗口通常更长（严重时可能持续 24~72 小时）。"
+                "建议：点击「切换账号」真正扫码新增另一个有阅读历史的微信号（或先退出旧号再扫码）；"
+                "或暂停高频操作后再点「清除冷却并重试」。"
+            )
+        if other_blocked_errors:
+            raise RuntimeError(
+                f"微信读书服务端拒绝了文章列表请求（{other_blocked_errors[0]}）。"
+                "注意：这并非已确认的 -2014 频率限流。请检查手机微信读书 App 能否正常打开公众号文章，"
+                "或尝试「切换账号」重新扫码登录。"
+            )
 
     return articles, total_count, can_continue, consumed, "weread"
 
@@ -810,9 +951,8 @@ def get_articles(fakeid):
         except Exception as e:
             logger.error("[Articles API] 读取本地文章缓存失败: %s", e)
 
-    # 2. 优先尝试 MMTLS 客户端全量直连通道
+    # 2. 优先尝试 MMTLS 客户端全量直连通道（若本机包含 wechat_client 模块）
     if is_native_mode and not str(fakeid).startswith("IMP_"):
-        from backend.wechat_client.profile_ext import has_client_credential, fetch_articles_via_profile_ext
         if has_client_credential():
             try:
                 res = fetch_articles_via_profile_ext(
@@ -936,6 +1076,14 @@ def get_articles(fakeid):
         })
     except PermissionError as e:
         return jsonify({"error": str(e)}), 401
+    except ValueError as e:
+        return jsonify({
+            "error": str(e),
+            "errcode": -2003,
+            "articles": [],
+            "total": 0,
+            "count": 0
+        }), 400
     except RuntimeError as e:
         return jsonify({
             "error": str(e),
@@ -1005,7 +1153,8 @@ def start_download():
     if not articles:
         return jsonify({"error": "没有选择要下载的文章"}), 400
 
-    task_id = f"batch_{int(time.time())}"
+    _prune_old_tasks()
+    task_id = f"batch_{int(time.time())}_{uuid.uuid4().hex[:6]}"
 
     with _download_lock:
         _download_tasks[task_id] = {
@@ -1176,7 +1325,7 @@ def download_one():
 
     settings = get_settings()
     download_dir_str = settings.get("download_dir") or str(OUTPUT_DIR)
-    out_dir = Path(download_dir_str) / account_name
+    out_dir = Path(download_dir_str) / _safe_account_dirname(account_name)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -1256,7 +1405,7 @@ def export_article_data():
 
     settings = get_settings()
     download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
-    out_dir = download_dir / account_name
+    out_dir = download_dir / _safe_account_dirname(account_name, fallback="微信公众号")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     def _safe(name: str) -> str:
@@ -1357,10 +1506,13 @@ def start_range_download():
     data = request.get_json() or {}
     fakeid = data.get("fakeid", "")
     account_name = data.get("account_name", "unknown")
-    start_time = data.get("start_time", 0)
-    end_time = data.get("end_time", 0)
-    keyword = data.get("keyword", "").strip()
-    page_size = int(data.get("page_size", 10) or 10)
+    try:
+        start_time = int(data.get("start_time", 0) or 0)
+        end_time = int(data.get("end_time", 0) or 0)
+        page_size = max(1, min(50, int(data.get("page_size", 10) or 10)))
+    except (TypeError, ValueError):
+        return jsonify({"error": "日期或分页参数格式无效"}), 400
+    keyword = (data.get("keyword") or "").strip()
 
     if not fakeid:
         return jsonify({"error": "缺少公众号 fakeid"}), 400
@@ -1369,7 +1521,8 @@ def start_range_download():
     if start_time > end_time:
         return jsonify({"error": "开始日期不能晚于结束日期"}), 400
 
-    task_id = f"range_{int(time.time())}"
+    _prune_old_tasks()
+    task_id = f"range_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     with _download_lock:
         _download_tasks[task_id] = {
             "status": "running",
@@ -1454,7 +1607,7 @@ def download_by_url():
                 orig_u = r_item.get("url", "")
                 rid = r_item.get("reviewId", "")
                 if rid and "_" in rid:
-                    sid = rid.split("_")[-1]
+                    sid = normalize_wechat_short_id(rid.split("_")[-1])
                     if len(sid) >= 15:
                         url_info_map[orig_u] = {
                             "short_url": f"https://mp.weixin.qq.com/s/{sid}",
@@ -1468,11 +1621,6 @@ def download_by_url():
         mapped = url_info_map.get(raw_u, {})
         short_u = mapped.get("short_url")
         rid = mapped.get("review_id", "")
-        if not rid and "/s/" in raw_u and "__biz=" not in raw_u:
-            sid_match = re.search(r'/s/([A-Za-z0-9_-]{15,})', raw_u)
-            if sid_match:
-                rid = f"MP_WXS_0_{sid_match.group(1)}"
-
         articles.append({
             "title": f"article_{i+1}",
             "link": short_u or raw_u,
@@ -1481,7 +1629,8 @@ def download_by_url():
             "original_url": raw_u,
         })
 
-    task_id = f"url_{int(time.time())}"
+    _prune_old_tasks()
+    task_id = f"url_{int(time.time())}_{uuid.uuid4().hex[:6]}"
 
     with _download_lock:
         _download_tasks[task_id] = {
@@ -1520,7 +1669,7 @@ def get_download_progress(task_id):
 
             yield f"data: {json.dumps(task, ensure_ascii=False)}\n\n"
 
-            if task["status"] in ("completed", "failed"):
+            if task["status"] in ("completed", "failed", "cancelled"):
                 break
 
             time.sleep(0.5)
@@ -1639,33 +1788,36 @@ def get_history():
 @articles_bp.route("/history", methods=["DELETE"])
 def clear_history():
     """清空下载历史，并删除对应的本地下载文件/目录"""
-    history = load_json(DOWNLOAD_HISTORY_FILE, [])
+    settings = get_settings()
+    dl_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
     deleted_dirs_count = 0
-    remaining_history = []
 
-    for item in history:
-        if not isinstance(item, dict):
-            continue
+    with _history_lock:
+        history = load_json(DOWNLOAD_HISTORY_FILE, [])
+        remaining_history = []
+        for item in history:
+            if not isinstance(item, dict):
+                continue
 
-        # 保留微信视频号的历史记录不作处理（视频号有自己的 channels.py 清空接口）
-        if item.get("account") == "微信视频号":
-            remaining_history.append(item)
-            continue
+            # 保留微信视频号的历史记录不作处理（视频号有自己的 channels.py 清空接口）
+            if item.get("account") == "微信视频号":
+                remaining_history.append(item)
+                continue
 
-        path_str = item.get("path", "")
-        if path_str:
-            try:
-                path = Path(path_str)
-                if path.exists():
-                    if path.is_dir():
-                        shutil.rmtree(path)
-                    else:
-                        path.unlink()
-                    deleted_dirs_count += 1
-            except Exception:
-                pass
+            path_str = item.get("path", "")
+            if path_str:
+                try:
+                    path = Path(path_str)
+                    if path.exists() and (_is_within_dir(path, dl_dir) or _is_within_dir(path, OUTPUT_DIR)):
+                        if path.is_dir():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink()
+                        deleted_dirs_count += 1
+                except Exception:
+                    pass
 
-    save_json(DOWNLOAD_HISTORY_FILE, remaining_history)
+        save_json(DOWNLOAD_HISTORY_FILE, remaining_history)
 
     # 自动清理空出来的公众号目录
     try:
@@ -1688,30 +1840,35 @@ def clear_history():
 @articles_bp.route("/history/<int:index>", methods=["DELETE"])
 def delete_history_item(index):
     """删除单条下载历史，并删除对应下载文件夹。"""
-    history = load_json(DOWNLOAD_HISTORY_FILE, [])
-    if index < 0 or index >= len(history):
-        return jsonify({"error": "历史记录不存在"}), 404
+    settings = get_settings()
+    dl_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
+    with _history_lock:
+        history = load_json(DOWNLOAD_HISTORY_FILE, [])
+        if index < 0 or index >= len(history):
+            return jsonify({"error": "历史记录不存在"}), 404
 
-    item = history[index]
-    path_str = item.get("path", "") if isinstance(item, dict) else ""
-    file_status = "no_path"
-    if path_str:
-        try:
-            path = Path(path_str)
-            if path.exists():
-                if path.is_dir():
-                    shutil.rmtree(path)
+        item = history[index]
+        path_str = item.get("path", "") if isinstance(item, dict) else ""
+        file_status = "no_path"
+        if path_str:
+            try:
+                path = Path(path_str)
+                if path.exists():
+                    if _is_within_dir(path, dl_dir) or _is_within_dir(path, OUTPUT_DIR):
+                        if path.is_dir():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink()
+                        file_status = "deleted"
+                    else:
+                        file_status = "skipped_outside_download_dir"
                 else:
-                    path.unlink()
-                file_status = "deleted"
-            else:
-                file_status = "missing"
-        except Exception as e:
-            # 文件被占用或删除失败时不阻塞历史记录本身的删除
-            file_status = f"error: {str(e)}"
+                    file_status = "missing"
+            except Exception as e:
+                file_status = f"error: {str(e)}"
 
-    history.pop(index)
-    save_json(DOWNLOAD_HISTORY_FILE, history)
+        history.pop(index)
+        save_json(DOWNLOAD_HISTORY_FILE, history)
 
     messages = {
         "deleted": "已删除下载文件和记录",
@@ -1803,8 +1960,10 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
     settings = get_settings()
     delay = settings.get("request_delay", 0.8)
     max_retries = settings.get("max_retries", 3)
+    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
+    safe_account = _safe_account_dirname(account_name)
 
-    out_dir = OUTPUT_DIR / account_name
+    out_dir = download_dir / safe_account
     out_dir.mkdir(parents=True, exist_ok=True)
 
     history = load_json(DOWNLOAD_HISTORY_FILE, [])
@@ -1936,7 +2095,7 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                 settings2 = get_settings()
                 download_dir_str2 = settings2.get("download_dir") or str(OUTPUT_DIR)
                 # 合集文件放到 download_dir/{账号}/ 下，确保 /serve-file 能直接提供下载
-                coll_out_dir = Path(download_dir_str2) / account_name
+                coll_out_dir = Path(download_dir_str2) / safe_account
 
                 # 合集格式跟随面板选择；xlsx 文章清单表始终附带（对齐桌面端合集结构）
                 coll_formats = set(formats) if formats else None
@@ -2003,7 +2162,8 @@ def _download_article_into_task(task_id: str, article: dict, account_name: str, 
 
     settings = get_settings()
     max_retries = settings.get("max_retries", 3)
-    out_dir = OUTPUT_DIR / account_name
+    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
+    out_dir = download_dir / _safe_account_dirname(account_name)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     link = article.get("link", "")
@@ -2193,7 +2353,7 @@ def open_folder():
     path = Path(download_dir_str)
     
     if account:
-        path = path / account
+        path = path / _safe_account_dirname(account)
     
     try:
         path.mkdir(parents=True, exist_ok=True)
@@ -2224,10 +2384,14 @@ def open_file():
     if not path_str:
         return jsonify({"error": "路径不能为空"}), 400
 
+    settings = get_settings()
+    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
     try:
         path = Path(path_str)
         if not path.exists():
             return jsonify({"error": "文件或文件夹不存在"}), 404
+        if not (_is_within_dir(path, download_dir) or _is_within_dir(path, DATA_DIR)):
+            return jsonify({"error": "禁止访问下载目录以外的路径"}), 403
 
         resolved_target = path
         if path.is_dir() and target_type:
@@ -2270,19 +2434,23 @@ def open_parent():
     if not path_str:
         return jsonify({"error": "路径不能为空"}), 400
 
+    settings = get_settings()
+    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
     try:
         path = Path(path_str)
         if not path.exists():
             return jsonify({"error": "文件或文件夹不存在"}), 404
-            
+        if not (_is_within_dir(path, download_dir) or _is_within_dir(path, DATA_DIR)):
+            return jsonify({"error": "禁止访问下载目录以外的路径"}), 403
+
         resolved_path = str(path.resolve())
         if path.is_file():
             if sys.platform == "darwin":
-                subprocess.run(["open", "-R", resolved_path])
+                subprocess.run(["open", "-R", resolved_path], check=False)
             elif sys.platform == "win32":
-                subprocess.run(f'explorer /select,"{resolved_path}"', shell=True)
+                subprocess.run(["explorer", "/select,", resolved_path], check=False)
             else:
-                subprocess.run(["xdg-open", str(path.parent.resolve())])
+                subprocess.run(["xdg-open", str(path.parent.resolve())], check=False)
         else:
             if sys.platform == "darwin":
                 subprocess.run(["open", resolved_path])
@@ -2325,8 +2493,8 @@ def serve_file(filepath):
         if not target_path.exists():
             return "File not found", 404
             
-        # Security check: ensure path is within download_dir
-        if not str(target_path).startswith(str(download_dir.resolve())):
+        # Security check: strictly verify path is inside download_dir (prevents prefix bypass)
+        if not _is_within_dir(target_path, download_dir):
             return "Access denied", 403
 
         # 【裂图修复】按需内嵌图片：把 ../images/xxx 与 media/xxx 换成 base64 再回传，
@@ -2359,11 +2527,12 @@ def _locate_zip_target(account: str, sub: str = ""):
     """
     settings = get_settings()
     download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR)).resolve()
-    acc_dir = download_dir / account
+    safe_acc = _safe_account_dirname(account)
+    acc_dir = download_dir / safe_acc
 
     # 文件夹按"仅日期"命名，同一天多次导出会复用同名文件夹，
     # 所以取修改时间最新的那个，保证打包的就是本次刚生成的内容
-    folders = [p for p in acc_dir.glob(f"【{account}】文章合集_*") if p.is_dir()] if acc_dir.is_dir() else []
+    folders = [p for p in acc_dir.glob(f"【{safe_acc}】文章合集_*") if p.is_dir()] if acc_dir.is_dir() else []
     if not folders:
         return None, None, None, ("尚未找到该公众号的导出文件夹", 404)
     export_folder = max(folders, key=lambda p: p.stat().st_mtime).resolve()

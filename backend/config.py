@@ -16,7 +16,7 @@ from backend.runtime import app_dir
 # ── 版本号 ────────────────────────────────────────────────
 # 必须与发布包文件名 / GitHub Release 的 tag 保持一致，
 # 否则程序内的「检查更新」会把同版本误判成有新版本。
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 # ── 路径配置 ──────────────────────────────────────────────
 if getattr(sys, 'frozen', False):

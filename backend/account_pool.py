@@ -103,9 +103,8 @@ class AccountPool:
         save_json(ACCOUNT_POOL_FILE, accounts)
 
     def _try_find_local_session(self) -> dict | None:
-        """尝试读取用户本地破甲一键通 weread_web 的 session 文件快速导入"""
+        """尝试从本地 data/.session.json 自动导入已有微信读书会话"""
         candidate_paths = [
-            Path("/Users/apple/Downloads/破甲一键通-v7.5/weread_web/.session.json"),
             DATA_DIR / ".session.json",
         ]
         for p in candidate_paths:
@@ -141,6 +140,16 @@ class AccountPool:
 
     # ── 调度 ──────────────────────────────────────────
 
+    def _heal_expired_cooldowns(self, accounts: list, now: float) -> bool:
+        """把本地冷却已到期的账号恢复为 active，保证 acquire / list / status 口径一致"""
+        changed = False
+        for acc in accounts:
+            if acc.get("status") == "cooldown" and now >= acc.get("cooldown_until", 0):
+                acc["status"] = "active"
+                acc["cooldown_until"] = 0
+                changed = True
+        return changed
+
     def acquire(self) -> dict | None:
         """
         选出一个可用微信读书账号并返回其副本。
@@ -149,13 +158,7 @@ class AccountPool:
         now = time.time()
         with self._lock:
             accounts = self._load()
-            changed = False
-
-            for acc in accounts:
-                if acc.get("status") == "cooldown" and now >= acc.get("cooldown_until", 0):
-                    acc["status"] = "active"
-                    acc["cooldown_until"] = 0
-                    changed = True
+            changed = self._heal_expired_cooldowns(accounts, now)
 
             active = [a for a in accounts if a.get("status") == "active"]
             if not active:
@@ -182,8 +185,13 @@ class AccountPool:
                     self._save(accounts)
                 return None
 
-            # 按 (失败次数, 最久未用) 排序调度
-            active.sort(key=lambda a: (a.get("failures", 0), a.get("last_used", 0)))
+            # 按 (近期限流次数, 失败次数, 最久未用) 排序调度：
+            # 确保新扫码的干净账号优先被选中，不会被刚解除冷却的旧限流号抢走流量
+            active.sort(key=lambda a: (
+                int(a.get("rate_limit_hits", 0) or 0),
+                int(a.get("failures", 0) or 0),
+                float(a.get("last_used", 0) or 0),
+            ))
             selected = active[0]
             selected["last_used"] = now
             changed = True
@@ -197,9 +205,12 @@ class AccountPool:
         return self.acquire()
 
     def get_status(self) -> dict:
-        """返回账号池快照（只读，不修改状态），供外部判断账号是否处于冷却期"""
+        """返回账号池快照（会同步过期冷却态），供外部判断账号是否处于冷却期"""
+        now = time.time()
         with self._lock:
             accounts = self._load()
+            if self._heal_expired_cooldowns(accounts, now):
+                self._save(accounts)
             return {"accounts": [dict(a) for a in accounts], "total": len(accounts)}
 
     # ── 状态上报与熔断 ────────────────────────────────
@@ -220,13 +231,18 @@ class AccountPool:
             if is_success:
                 acc["failures"] = 0
                 acc["last_error"] = None
+                acc["last_errcode"] = None
                 # 真正成功过一次，说明频控已解除，重置连续频控计数
                 acc["rate_limit_hits"] = 0
                 self._save(accounts)
                 return
 
-            # 处理 401 认证过期 / 显式请求刷新
-            if status_code == 401 or ret in (401, -2012) or need_refresh:
+            # -2003 是请求参数格式错误（如无效 bookId / 误填微信号），不是账号限流，绝不能污染账号状态！
+            if ret == -2003:
+                return
+
+            # 处理 401 认证过期 / -2012 登录超时 / -2010 用户不存在 / 显式请求刷新
+            if status_code == 401 or ret in (401, -2012, -2010) or need_refresh:
                 logger.info("账号 [%s] 认证过期，正在执行自动静默续期...", acc.get("nickname"))
                 refreshed = self._refresh_account_locked(acc)
                 if refreshed:
@@ -235,6 +251,7 @@ class AccountPool:
                     return
                 else:
                     acc["status"] = "invalid"
+                    acc["last_errcode"] = ret if ret is not None else status_code
                     acc["last_error"] = error_msg or "登录过期且自动续期失败，请重新扫码"
                     self._kick_events.append({
                         "id": acc.get("id"),
@@ -244,37 +261,38 @@ class AccountPool:
                     self._save(accounts)
                     return
 
-            # 处理 499 -2041 会话未激活：自动发起 mobileSync 激活会话
+            # 处理 499 -2041 会话未激活 / 需人工安全验证：
+            # 绝不能再吞掉错误或误报成 -2014 频率限流！记录真实 errcode=-2041，
+            # 仅短冷却 2 分钟以便多账号池优先轮换到其他已激活账号。
             if ret == -2041 or (status_code == 499 and "2041" in str(error_msg or "")):
-                try:
-                    from backend.weread_signer import activate_terminal_session
-                    h = {
-                        "Cookie": acc.get("cookie_str", f"wr_vid={acc.get('vid')}; wr_skey={acc.get('skey')}"),
-                        "vid": str(acc.get("vid")),
-                        "skey": str(acc.get("skey")),
-                        "accessToken": str(acc.get("accessToken")),
-                    }
-                    if activate_terminal_session(h):
-                        logger.info("账号 [%s] 触发 -2041，已自动执行 mobileSync 激活服务端通道", acc.get("nickname"))
-                        acc["last_error"] = None
-                        self._save(accounts)
-                        return
-                except Exception as ex:
-                    logger.debug("自动激活异常: %s", ex)
+                acc["status"] = "cooldown"
+                acc["cooldown_until"] = now + 120.0
+                acc["last_errcode"] = -2041
+                acc["last_error"] = error_msg or "微信读书需安全激活 (-2041)：请在手机微信读书 App 中搜任意公众号并点开阅读一篇文章后重试"
+                self._save(accounts)
+                return
 
-            # 处理频控或风控 (如 429 或限流或 499 临时抖动)
-            if status_code in (429, 403, 499) or ret in (200013, -2013, -2041):
+            # 处理真正的频率限流 (-2014 / HTTP 429 / 200013)
+            if status_code == 429 or ret in (200013, -2014):
                 acc["status"] = "cooldown"
                 # 连续频控要递增冷却时长：10 分钟 → 30 分钟 → 60 分钟封顶。
-                # 原因：微信读书 -2014 的服务端惩罚期会随反复试探而延长，
-                # 固定 10 分钟会造成"冷却到期→点一次同步→又 499→再冷却 10 分钟"的无限循环
-                # （2026-10-21 用户实测：08:39:21 冷却到期，08:39:38 请求立刻再次 499）。
                 hits = int(acc.get("rate_limit_hits", 0) or 0) + 1
                 acc["rate_limit_hits"] = hits
                 cooldown_sec = 600 if hits <= 1 else (1800 if hits == 2 else 3600)
                 acc["cooldown_until"] = now + float(cooldown_sec)
                 mins = cooldown_sec // 60
-                acc["last_error"] = error_msg or f"微信读书服务端频率限流 (HTTP {status_code})，保护性冷却 {mins} 分钟"
+                acc["last_errcode"] = ret if ret is not None else status_code
+                acc["last_error"] = error_msg or f"微信读书服务端频率限流 (errcode={ret or status_code})，保护性冷却 {mins} 分钟"
+                self._save(accounts)
+                return
+
+            # 其他 403 / 499 业务错误（如 -2013 鉴权/风控、-2040/-2042 等）：
+            # 如实记录真实 errcode 与服务端文案，只做 3 分钟短冷却，避免把非限流错误伪装成 10~60 分钟频控。
+            if status_code in (403, 499) or ret in (-2013, -2040, -2042):
+                acc["status"] = "cooldown"
+                acc["cooldown_until"] = now + 180.0
+                acc["last_errcode"] = ret if ret is not None else status_code
+                acc["last_error"] = error_msg or f"微信读书接口拒绝请求 (HTTP {status_code}, errcode={ret})"
                 self._save(accounts)
                 return
 
@@ -329,37 +347,19 @@ class AccountPool:
             acc["last_error"] = None
             acc["save_time"] = time.time()
 
-            # 同步写回本地 weread_web/.session.json，确保双向一致
-            try:
-                local_sess = Path("/Users/apple/Downloads/破甲一键通-v7.5/weread_web/.session.json")
-                if local_sess.exists():
-                    sess_data = json.loads(local_sess.read_text(encoding="utf-8"))
-                    sess_data["accessToken"] = new_token
-                    if res.get("refreshToken"):
-                        sess_data["refreshToken"] = res["refreshToken"]
-                    if res.get("skey"):
-                        sess_data["skey"] = res["skey"]
-                    if did:
-                        sess_data["deviceId"] = did
-                    if vid:
-                        sess_data["vid"] = int(vid) if str(vid).isdigit() else vid
-                    local_sess.write_text(json.dumps(sess_data, ensure_ascii=False, indent=2), encoding="utf-8")
-                    logger.info("已将刷新后的 token 同步写入 weread_web/.session.json")
-            except Exception as e:
-                logger.debug("同步 weread_web/.session.json 失败: %s", e)
-
             # 换票成功后立即激活移动端会话 (shelf/sync 与 mp/list)，解除 -2041 拦截
             try:
                 from backend.weread_signer import activate_terminal_session
                 auth_h = {
                     "accessToken": new_token,
+                    "skey": acc["skey"],
                     "vid": str(vid),
                     "basekey": new_token,
                     "deviceId": did,
                     "User-Agent": acc.get("userAgent", "WeRead/7.5.0 (Android; 33; arm64-v8a)"),
-                    "Cookie": acc.get("cookie_str", f"wr_vid={vid}; wr_skey={new_token}")
+                    "Cookie": acc.get("cookie_str", f"wr_vid={vid}; wr_skey={acc['skey']}")
                 }
-                activate_terminal_session(auth_h)
+                activate_terminal_session(auth_h, session=get_weread_session())
             except Exception as e:
                 logger.debug("激活终端会话异常: %s", e)
 
@@ -411,12 +411,20 @@ class AccountPool:
                 }
                 try:
                     s = get_weread_session()
-                    resp = s.get("https://i.weread.qq.com/mp/list?listType=0&count=1", headers=headers, timeout=8)
+                    resp = s.get("https://i.weread.qq.com/mp/list?listType=0&count=1&synckey=0", headers=headers, timeout=8)
                     if resp.status_code == 200:
+                        body = {}
+                        try:
+                            body = resp.json()
+                        except Exception:
+                            pass
+                        if isinstance(body, dict) and body.get("errcode") not in (None, 0):
+                            return {"status": acc.get("status"), "valid": False, "message": f"接口返回错误 ({body.get('errcode')}): {body.get('errmsg', '')}"}
                         acc["status"] = "active"
                         acc["failures"] = 0
                         self._save(accounts)
                         return {"status": "active", "valid": True, "message": "凭据验证有效"}
+                    return {"status": acc.get("status"), "valid": False, "message": f"探活返回 HTTP {resp.status_code}"}
                 except Exception as e:
                     return {"status": acc.get("status"), "valid": False, "message": f"探活请求失败: {e}"}
 
@@ -476,11 +484,12 @@ class AccountPool:
                 target_acc = next((a for a in accounts if a.get("refreshToken") == rf), None)
 
             now = time.time()
+            skey_val = cred.get("skey") or token
             if target_acc:
                 target_acc["vid"] = vid or target_acc.get("vid", "")
                 target_acc["accessToken"] = token or target_acc.get("accessToken", "")
                 target_acc["token"] = token or target_acc.get("token", "")
-                target_acc["skey"] = cred.get("skey") or target_acc.get("skey", token)
+                target_acc["skey"] = skey_val or target_acc.get("skey") or token
                 if rf:
                     target_acc["refreshToken"] = rf
                 if did:
@@ -498,9 +507,12 @@ class AccountPool:
                 target_acc["cookie_str"] = f"wr_vid={target_acc.get('vid')}; wr_skey={target_acc.get('skey')}"
                 target_acc["status"] = "active"
                 target_acc["failures"] = 0
+                target_acc["cooldown_until"] = 0.0
                 target_acc["last_error"] = None
-                # 重新扫码登录等于换了一次会话，重置连续频控计数
+                target_acc["last_errcode"] = None
+                # 重新扫码登录等于换了一次会话，重置连续频控计数，并置为优先调度
                 target_acc["rate_limit_hits"] = 0
+                target_acc["last_used"] = 0.0
                 target_acc["save_time"] = now
                 self._save(accounts)
                 logger.info("已更新微信读书账号: %s (VID: %s, 设备: %s)", nickname, vid, target_acc.get("deviceName"))
@@ -513,21 +525,22 @@ class AccountPool:
                     "accessToken": token,
                     "token": token,
                     "refreshToken": rf,
-                    "skey": cred.get("skey", token),
+                    "skey": skey_val,
                     "deviceId": did,
                     "deviceName": dname,
                     "installId": install_id,
                     "userAgent": ua,
                     "nickname": nickname,
                     "avatar": avatar,
-                    "cookie_str": f"wr_vid={vid}; wr_skey={token}",
+                    "cookie_str": f"wr_vid={vid}; wr_skey={skey_val}",
                     "status": "active",
                     "failures": 0,
                     "rate_limit_hits": 0,
                     "save_time": now,
-                    "last_used": now,
+                    "last_used": 0.0,
                     "cooldown_until": 0.0,
                     "last_error": None,
+                    "last_errcode": None,
                 }
                 accounts.insert(0, new_acc)
                 self._save(accounts)
@@ -535,9 +548,12 @@ class AccountPool:
                 return new_acc
 
     def list_accounts(self) -> list:
-        """获取所有账号（脱敏输出）"""
+        """获取所有账号（脱敏输出，并同步已到期的本地冷却态）"""
+        now = time.time()
         with self._lock:
             accounts = self._load()
+            if self._heal_expired_cooldowns(accounts, now):
+                self._save(accounts)
             return [self._desensitize(a) for a in accounts]
 
     def remove(self, account_id: str) -> bool:
@@ -561,10 +577,31 @@ class AccountPool:
                 return False
             acc["status"] = "active"
             acc["failures"] = 0
+            acc["rate_limit_hits"] = 0
             acc["cooldown_until"] = 0
             acc["last_error"] = None
+            acc["last_errcode"] = None
             self._save(accounts)
             return True
+
+    def clear_cooldown(self, vid: str = "") -> int:
+        """清除指定 vid（或全部）账号的本地保护性冷却计时"""
+        with self._lock:
+            accounts = self._load()
+            revived = 0
+            for acc in accounts:
+                if vid and str(acc.get("vid", "")) != str(vid):
+                    continue
+                if acc.get("status") == "cooldown" or acc.get("cooldown_until", 0) > 0:
+                    acc["status"] = "active"
+                    acc["cooldown_until"] = 0.0
+                    acc["rate_limit_hits"] = 0
+                    acc["last_error"] = None
+                    acc["last_errcode"] = None
+                    revived += 1
+            if revived:
+                self._save(accounts)
+            return revived
 
     def update_account_info(self, account_id: str, data: dict) -> dict | None:
         """更新账号备注名等信息"""
@@ -589,8 +626,11 @@ class AccountPool:
             return [a for a in accounts if a.get("status") == "active"]
 
     def get_summary(self) -> dict:
+        now = time.time()
         with self._lock:
             accounts = self._load()
+            if self._heal_expired_cooldowns(accounts, now):
+                self._save(accounts)
             total = len(accounts)
             active = sum(1 for a in accounts if a.get("status") == "active")
             cooldown = sum(1 for a in accounts if a.get("status") == "cooldown")
@@ -640,6 +680,7 @@ class AccountPool:
             "last_used": acc.get("last_used", 0),
             "cooldown_until": acc.get("cooldown_until", 0),
             "last_error": acc.get("last_error"),
+            "last_errcode": acc.get("last_errcode"),
         }
 
 
@@ -691,26 +732,23 @@ def migrate_legacy_config():
         logger.debug("迁移旧配置异常: %s", e)
 
 
-_weread_session = None
-_weread_session_lock = threading.Lock()
+_weread_thread_local = threading.local()
 
 
 def get_weread_session():
     """
-    获取专用于微信读书请求的 requests.Session。
+    获取当前线程专用的 requests.Session（线程安全，避免 Flask / RSS 多线程共享 cookiejar）。
     关键：强制设置 trust_env=False 绕过本地代理（如 Clash 7897），
-    并配置长连接池，彻底避免并发请求时因代理中转引发连接重置或 HTTP 499 报错。
+    并配置连接池，避免代理中转引发连接重置或 HTTP 499 报错。
     """
-    global _weread_session
-    if _weread_session is None:
-        with _weread_session_lock:
-            if _weread_session is None:
-                import requests
-                from requests.adapters import HTTPAdapter
-                s = requests.Session()
-                s.trust_env = False
-                adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=1)
-                s.mount("https://", adapter)
-                s.mount("http://", adapter)
-                _weread_session = s
-    return _weread_session
+    s = getattr(_weread_thread_local, "session", None)
+    if s is None:
+        import requests
+        from requests.adapters import HTTPAdapter
+        s = requests.Session()
+        s.trust_env = False
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10, max_retries=1)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        _weread_thread_local.session = s
+    return s

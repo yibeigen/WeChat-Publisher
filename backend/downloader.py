@@ -884,7 +884,7 @@ def get_wechat_mobile_headers() -> dict:
         "X-Requested-With": "com.tencent.mm",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Accept-Encoding": "gzip, deflate, br",
+        "Accept-Encoding": "gzip, deflate",
         "Referer": "https://mp.weixin.qq.com/",
         "Sec-Fetch-Dest": "document",
         "Sec-Fetch-Mode": "navigate",
@@ -1340,8 +1340,17 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
             original_url = clean_wechat_article_url(original_url)
             if art_dir.exists():
                 shutil.rmtree(art_dir, ignore_errors=True)
-            return download_single_article(original_url, out_dir, title_hint, _redirect_depth=_redirect_depth + 1,
-                                          progress_cb=progress_cb)
+            return download_single_article(
+                original_url, out_dir, title_hint,
+                _redirect_depth=_redirect_depth + 1,
+                review_id=review_id,
+                formats=formats,
+                use_cache=use_cache,
+                auto_save_images=auto_save_images,
+                image_mode=image_mode,
+                extra_meta=extra_meta,
+                progress_cb=progress_cb,
+            )
 
     # 提取封面 URL、描述和发布时间
     cover_url = ""

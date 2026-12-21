@@ -725,12 +725,14 @@
                     // 为什么单独处理：这类错误原来只弹一次 toast——toast 一闪而过、长文案会被截断，
                     // 用户根本看不到"该怎么办"，于是反复点击同步，反而把服务端限流窗口越刷越长。
                     // 这里改成"列表区常驻卡片 + 状态条"双通道展示，并给出两个可直接点击的出路。
-                    const isRateLimit = status === 429 || /限流|频率|保护性冷却|-2014|冷却/.test(msg);
+                    const isParamError = status === 400 || /-2003|参数格式错误|标识格式无效/.test(msg);
+                    const isVerifyRequired = /-2041|安全激活|人工验证/.test(msg);
+                    const isRateLimit = !isParamError && (status === 429 || isVerifyRequired || /限流|频率|保护性冷却|-2014|冷却|499/.test(msg));
                     if (isRateLimit) {
                         limitErrorMsg = msg;
-                        showToast("微信读书服务端限流：请查看下方提示选择处理方式", "warning");
+                        showToast(isVerifyRequired ? "微信读书要求安全激活/验证（-2041）" : "微信读书接口受限：请查看下方真实原因与处理方式", "warning");
                     } else {
-                        showToast(msg, status === 429 ? "warning" : "error");
+                        showToast(msg, "error");
                     }
                     if (!allArticles.length) {
                         if (isRateLimit) {
@@ -988,34 +990,41 @@
     function renderRateLimitCard(msg) {
         const listEl = document.getElementById("article-list");
         if (!listEl) return;
+        const isVerify = /-2041|安全激活|人工验证/.test(msg || "");
+        const isRate = !isVerify && /-2014|频率限流/.test(msg || "");
+        const title = isVerify
+            ? "微信读书要求安全激活 / 人工验证 (-2041)"
+            : (isRate ? "微信读书服务端触发频率限流 (-2014)" : "微信读书接口拒绝请求");
         listEl.innerHTML = `
             <div class="archive-empty" style="padding:30px 20px;text-align:center;">
                 <div style="display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:2px;background:var(--archive-bg);border:1px solid var(--archive-border-strong);margin-bottom:14px;color:var(--archive-warning,#f59e0b);">
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
                 </div>
-                <h3 style="margin:0 0 10px;font-size:16px;color:var(--archive-warning,#f59e0b);">微信读书服务端触发频率限流</h3>
+                <h3 style="margin:0 0 10px;font-size:16px;color:var(--archive-warning,#f59e0b);">${escapeHtml(title)}</h3>
                 <p style="max-width:640px;margin:0 auto 12px;font-size:13px;line-height:1.9;color:var(--archive-text-secondary);">${escapeHtml(msg)}</p>
                 <div style="max-width:640px;margin:0 auto 16px;text-align:left;background:var(--archive-bg);border:1px solid var(--archive-border);border-radius:8px;padding:12px 16px;font-size:12.5px;line-height:2;color:var(--archive-text-secondary);">
-                    <div style="font-weight:700;color:var(--archive-text);margin-bottom:4px;">按顺序排查（多数问题在前两步就能解决）：</div>
-                    <div><b style="color:var(--archive-text);">① 先区分是"没激活"还是"真限流"：</b>报错里含「安全激活 / -2041」→ 是账号没激活，在<b style="color:var(--archive-text);">手机微信读书 App 里搜一个公众号、点开读一篇</b>，回来再同步即可；含「频率限流 / -2014」→ 继续往下。</div>
-                    <div><b style="color:var(--archive-text);">② 点一次就等它跑完：</b>同步大号需要几分钟（每页间隔 3 秒是防限流的正常节奏），中途别反复点击；中断后用「继续加载」从断点接着拉，不会重来。</div>
-                    <div><b style="color:var(--archive-text);">③ 已被限流：完全静默 30~60 分钟</b>（一次都不要点），然后只点一次。本地倒计时到点 ≠ 服务端解除。</div>
-                    <div><b style="color:var(--archive-text);">④ 换了多个号都立刻失败？</b>换手机热点试一次：热点下正常 → 是网络 IP 被限；仍失败 → 是账号被限。另外宁可用 1~2 个有阅读历史的常用号，不要堆刚注册的新号。</div>
+                    <div style="font-weight:700;color:var(--archive-text);margin-bottom:4px;">排查指引（请根据上方实际 errcode 操作）：</div>
+                    <div><b style="color:var(--archive-text);">① 安全激活 / -2041（并非限流）：</b>在<b style="color:var(--archive-text);">手机微信读书 App</b> 里搜索任意公众号并点开读一篇（若出现验证请完成），回来点下方「清除冷却并重试」。</div>
+                    <div><b style="color:var(--archive-text);">② 频率限流 / -2014：</b>微信读书会对高频或第三方调用做账号级风控（小黑屋可能持续 24~72 小时，仅换 WiFi/热点往往无效）。</div>
+                    <div><b style="color:var(--archive-text);">③ 确认真的切换了新账号：</b>旧版在已有账号在线时点「切换账号」会误判秒关弹窗！新版已修复，请先点「退出登录」或确认扫码后顶部昵称确实已变化。</div>
+                    <div><b style="color:var(--archive-text);">④ 参数错误 / -2003：</b>不是账号问题，请在「公众号管理」粘贴该公众号任意一篇文章链接重新建档。</div>
                 </div>
                 <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
                     <button id="rate-limit-switch-account-btn" class="archive-btn archive-btn-primary" style="font-weight:700;">切换账号（扫码登录另一个微信号）</button>
-                    <button id="rate-limit-retry-btn" class="archive-btn archive-btn-secondary">我已静默等待，重新同步</button>
+                    <button id="rate-limit-clear-retry-btn" class="archive-btn archive-btn-secondary">清除冷却并重试</button>
                 </div>
             </div>`;
-        // 出路一：切换账号 —— 直接打开微信读书扫码登录弹窗，用另一个微信号扫码入库
         const switchBtn = document.getElementById("rate-limit-switch-account-btn");
         if (switchBtn) {
             switchBtn.addEventListener("click", function () { openWereadLoginModal(); });
         }
-        // 出路二：用户确认已静默等待后重新同步（不强制清空已有部分数据）
-        const retryBtn = document.getElementById("rate-limit-retry-btn");
+        const retryBtn = document.getElementById("rate-limit-clear-retry-btn");
         if (retryBtn) {
-            retryBtn.addEventListener("click", function () { loadAllArticles(false); });
+            retryBtn.addEventListener("click", async function () {
+                await postJSON("/api/auth/clear-cooldown", {});
+                refreshWereadAccountPill();
+                loadAllArticles(false);
+            });
         }
     }
 
@@ -2485,14 +2494,13 @@ const rangeSel = document.getElementById("ed-range");
                 const cdLeft = cdUntil ? Math.max(0, Math.round(cdUntil - Date.now() / 1000)) : 0;
                 if (ps.cooldown > 0 && info.nickname) {
                     currentWereadVid = info.vid || "";
-                    pill.innerHTML = `<span style="color:#f59e0b;font-weight:700;">●</span> 微信读书：${escapeHtml(info.nickname)}（服务端限流，本地计时约 ${cdLeft} 秒）`;
+                    const ec = info.last_errcode;
+                    const label = ec === -2041
+                        ? `需手机激活 -2041，暂停约 ${cdLeft} 秒`
+                        : (ec === -2014 ? `服务端限流 -2014，本地计时约 ${cdLeft} 秒` : `接口受限(${ec || 499})，暂停约 ${cdLeft} 秒`);
+                    pill.innerHTML = `<span style="color:#f59e0b;font-weight:700;">●</span> 微信读书：${escapeHtml(info.nickname)}（${label}）`;
                     pill.style.color = "var(--archive-warning,#f59e0b)";
-                    // 【精准提示·2026-10-21】本地倒计时只是保护性节流，不代表服务端已恢复。
-                    // 明确告知"服务端窗口通常更长"，并直接给出两条出路，避免用户倒计时到点就连点。
-                    pill.title = "账号本身有效，是微信读书服务端按请求频次限流（-2014）。"
-                        + "本地倒计时只是保护性节流，不代表服务端已恢复，服务端窗口通常更长。"
-                        + "请完全静默 30~60 分钟再试，期间勿反复点击同步；"
-                        + "若持续失败，可点「切换账号」换个微信号扫码。";
+                    pill.title = info.last_error || "微信读书接口返回异常，请查看页面提示或点「切换账号」扫码登录其他微信号。";
                     btn.textContent = "切换账号";
                     btn.style.display = "";
                     if (logoutBtn) logoutBtn.style.display = "";
@@ -2550,12 +2558,14 @@ const rangeSel = document.getElementById("ed-range");
     function openWereadLoginModal() {
         let pollTimer = null;
         let stopped = false; // 弹窗已关闭标记，防止关闭后回调还改 DOM
+        let currentQrUuid = ""; // 绑定本次二维码 uuid，防止旧账号仍在线时弹窗被秒关
 
         // 请求一张新二维码（首次打开 & 点击"重新获取"时调用）
         async function startLogin() {
             const box = document.getElementById("weread-qr-box");
             const msg = document.getElementById("weread-login-msg");
             const refreshBtn = document.getElementById("weread-qr-refresh-btn");
+            currentQrUuid = "";
             if (refreshBtn) refreshBtn.style.display = "none";
             if (box) box.innerHTML = `<p style="color:#64748b;font-size:13px;line-height:200px;margin:0;">正在获取二维码…</p>`;
             if (msg) msg.textContent = "正在获取二维码…";
@@ -2567,6 +2577,7 @@ const rangeSel = document.getElementById("ed-range");
                     if (refreshBtn) refreshBtn.style.display = "";
                     return;
                 }
+                currentQrUuid = data.uuid || (data.login_state && data.login_state.uuid) || "";
                 if (box) box.innerHTML = `<img src="${data.qrcode_url}" alt="微信读书登录二维码" style="width:200px;height:200px;display:block;">`;
                 if (msg) msg.textContent = "请使用微信扫描二维码授权登录";
             } catch (e) {
@@ -2578,7 +2589,7 @@ const rangeSel = document.getElementById("ed-range");
         }
 
         Modal.open({
-            title: "扫码登录微信读书",
+            title: "扫码登录 / 切换微信读书账号",
             content: `
                 <div style="text-align:center;padding:8px 0;">
                     <div id="weread-qr-box" style="display:inline-block;min-width:220px;min-height:220px;border:1px solid var(--archive-border);border-radius:6px;padding:10px;background:#ffffff;box-sizing:border-box;">
@@ -2589,27 +2600,31 @@ const rangeSel = document.getElementById("ed-range");
                 </div>`,
             onOpen: function () {
                 startLogin();
-                // 轮询登录状态（后端 /api/auth/status 同时返回 login_state 与 logged_in）
+                // 轮询本次二维码对应的登录状态（切忌只看 data.logged_in，否则切换账号时会秒关弹窗！）
                 pollTimer = setInterval(async function () {
                     try {
+                        if (!currentQrUuid) return;
                         const { ok, data } = await fetchJSON("/api/auth/status");
                         if (!ok || !data || stopped) return;
                         const ls = data.login_state || {};
+                        if (ls.uuid && ls.uuid !== currentQrUuid) return;
                         const msgEl = document.getElementById("weread-login-msg");
                         if (ls.status === "scanned") {
                             if (msgEl) msgEl.textContent = "已扫码，请在手机微信上点击确认登录";
-                        } else if (ls.status === "success" || data.logged_in) {
+                        } else if (ls.status === "exchanging") {
+                            if (msgEl) msgEl.textContent = ls.message || "授权成功，正在初始化微信读书会话…";
+                        } else if (ls.status === "success" && ls.uuid === currentQrUuid) {
                             if (msgEl) msgEl.textContent = ls.message || "登录成功！";
                             clearInterval(pollTimer); pollTimer = null;
-                            showToast("微信读书登录成功，账号已入账号池", "success");
+                            showToast(ls.message || "微信读书登录成功，账号已入账号池", "success");
                             refreshWereadAccountPill();
+                            if (window.refreshArchiveAccount) window.refreshArchiveAccount();
                             setTimeout(function () { Modal.close(); }, 800);
                         } else if (ls.status === "expired" || ls.status === "failed") {
                             if (msgEl) msgEl.textContent = ls.message || "二维码已过期，请重新获取";
                             const rb = document.getElementById("weread-qr-refresh-btn");
                             if (rb) rb.style.display = "";
                         }
-                        // scanning 状态无需改文案（startLogin 已提示）
                     } catch (e) { /* 单次轮询失败忽略，下一轮重试 */ }
                 }, 2000);
                 const rb = document.getElementById("weread-qr-refresh-btn");

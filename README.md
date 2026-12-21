@@ -52,13 +52,13 @@
 
 **Windows 版**
 
-- **安装版（推荐）**：下载 `WeChat-Publisher-Setup-v1.0.3.exe`，双击按向导安装即可，自动创建开始菜单/桌面快捷方式；**升级版本直接双击新安装包覆盖安装**，文章数据与配置自动保留，支持一键卸载。
-- **免安装绿色版**：下载 `WeChat-Publisher-Windows-v1.0.3.zip`，解压后双击 `WeChat-Publisher.exe` 或 `双击启动.bat`；升级时将新压缩包解压覆盖到原目录即可（`data/` 数据文件夹请勿删除）。
+- **安装版（推荐）**：下载 `WeChat-Publisher-Setup-v1.0.4.exe`，双击按向导安装即可，自动创建开始菜单/桌面快捷方式；**升级版本直接双击新安装包覆盖安装**，文章数据与配置自动保留，支持一键卸载。
+- **免安装绿色版**：下载 `WeChat-Publisher-Windows-v1.0.4.zip`，解压后双击 `WeChat-Publisher.exe` 或 `双击启动.bat`；升级时将新压缩包解压覆盖到原目录即可（`data/` 数据文件夹请勿删除）。
 
 **macOS 版（macOS 11.0 及以上）**
 
-- **Apple Silicon（M1/M2/M3/M4）**：下载 `WeChat-Publisher-macOS-Lite-arm64-v1.0.3.dmg`
-- **Intel 芯片**：下载 `WeChat-Publisher-macOS-Lite-x86_64-v1.0.3.dmg`
+- **Apple Silicon（M1/M2/M3/M4）**：下载 `WeChat-Publisher-macOS-Lite-arm64-v1.0.4.dmg`
+- **Intel 芯片**：下载 `WeChat-Publisher-macOS-Lite-x86_64-v1.0.4.dmg`
 - 同目录另附同名 `.zip` 压缩包，解压后可直接得到 `WeChat-Publisher.app`。
 
 安装方式：打开 dmg，把 `WeChat-Publisher.app` 拖入「应用程序」文件夹即可。由于安装包未使用 Apple 开发者证书签名，**首次启动请按住 Control 点击图标 → 选择「打开」→ 再点一次「打开」**；若仍被系统拦截，可在终端执行一次：

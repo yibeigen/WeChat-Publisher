@@ -1,0 +1,1057 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>博萃 · 微信公众号文章出版归档 | 开源本地批量导出工具</title>
+  <meta name="description" content="博萃 (WeChat-Publisher) 是一款免费开源的微信公众号历史文章批量归档与出版级多格式导出工具。支持微信读书通道同步、Markdown/Word/HTML/PDF/TXT 五格式离线导出、自动分卷合集包、Excel 数据表与私有 RSS 订阅。" />
+  <meta name="theme-color" content="#faf8f4" />
+  <link rel="icon" type="image/x-icon" href="assets/favicon.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet" />
+  <script>document.documentElement.classList.add('js');</script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 顶部阅读进度条 -->
+  <div class="read-progress" aria-hidden="true">
+    <div class="read-progress-bar" id="read-progress-bar"></div>
+  </div>
+
+  <!-- 顶部导航 -->
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand" aria-label="博萃 首页">
+        <img src="assets/logo.svg" alt="博萃 Logo" class="brand-mark" width="30" height="30" />
+        <span class="brand-copy">
+          <span class="brand-name">博萃</span>
+          <span class="brand-tag">WeChat-Publisher</span>
+        </span>
+      </a>
+
+      <nav class="site-nav" aria-label="主导航">
+        <a href="#formats">出版格式</a>
+        <a href="#features">核心功能</a>
+        <a href="#guide">使用教程</a>
+        <a href="#download">立即下载</a>
+        <a href="#changelog">更新与答疑</a>
+        <a href="#community">社区与激活</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="icon-link" href="https://github.com/yibeigen/WeChat-Publisher" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-1.93c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.94 10.94 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.35.78 1.05.78 2.12v3.14c0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          GitHub
+        </a>
+        <a class="btn btn-primary btn-sm" href="#download">免费下载</a>
+        <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="展开菜单" aria-expanded="false" aria-controls="mobile-drawer">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-drawer" id="mobile-drawer">
+      <a href="#formats">出版格式</a>
+      <a href="#features">核心功能</a>
+      <a href="#guide">图文教程</a>
+      <a href="#download">立即下载</a>
+      <a href="#changelog">更新与答疑</a>
+      <a href="#community">社区与激活</a>
+      <a href="https://github.com/yibeigen/WeChat-Publisher" target="_blank" rel="noopener noreferrer">GitHub 开源仓库 ↗</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- 首屏：杂志对开页 -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-kicker hero-enter">
+            <span class="kicker-pill"><span class="kicker-dot"></span><span data-release-version>v1.0.4</span></span>
+            <span>MIT 正式开源 · 2026.12.04 全量开放源码</span>
+          </div>
+
+          <h1 class="hero-title hero-enter hero-enter-delay-1">
+            把易逝的推文，<br />
+            <span class="accent-underline">排印成可典藏的书。</span>
+          </h1>
+
+          <p class="hero-lead hero-enter hero-enter-delay-2">
+            <strong>博萃 · 微信公众号文章出版归档</strong> 是一款运行在本地的免费开源桌面工具。
+            依托稳定的<strong>微信读书通道</strong>批量同步历史文章，一键导出 Markdown、Word、离线 HTML、PDF、纯文本及自动分卷合集包，让优质内容真正留在自己手里。
+          </p>
+
+          <div class="hero-ctas hero-enter hero-enter-delay-3">
+            <a class="btn btn-blue" id="hero-primary-cta" href="#download">免费下载 v1.0.4</a>
+            <a class="btn btn-secondary" href="https://github.com/yibeigen/WeChat-Publisher" target="_blank" rel="noopener noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-1.93c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.94 10.94 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.35.78 1.05.78 2.12v3.14c0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+              查看源码 ↗
+            </a>
+          </div>
+          <p class="hero-os-note hero-enter hero-enter-delay-3" id="hero-os-note">
+            支持 Windows 10/11 与 macOS 11+（Apple Silicon / Intel）
+          </p>
+
+          <div class="hero-meta-strip hero-enter hero-enter-delay-3">
+            <span class="hero-meta-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              100% 纯本地存储
+            </span>
+            <span class="hero-meta-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              不保存账号密码
+            </span>
+            <span class="hero-meta-item">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+              免费激活 · 永久开源
+            </span>
+          </div>
+        </div>
+
+        <!-- 右侧：出版归档册标本 -->
+        <div class="hero-visual hero-enter hero-enter-delay-2">
+          <div class="folio-stack">
+            <div class="folio-card" aria-label="归档合集示例卡片">
+              <div class="folio-topbar">
+                <span class="folio-topbar-left">
+                  <span class="folio-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                  ARCHIVE FOLIO · OFFLINE
+                </span>
+                <span class="folio-topbar-path">local / downloads</span>
+              </div>
+              <div class="folio-body">
+                <div class="folio-cover-head">
+                  <div>
+                    <div class="folio-issue">VOL. 01 · 自动分卷典藏版</div>
+                    <h2 class="folio-book-title">【公众号】历史文章合集</h2>
+                    <p class="folio-book-sub">共享 images/ · 独立目录索引 · 拷走即离线阅读</p>
+                  </div>
+                  <div class="folio-seal" aria-hidden="true">博萃<br />归档</div>
+                </div>
+
+                <ul class="folio-toc">
+                  <li>
+                    <span class="toc-idx">01</span>
+                    <span class="toc-name">00_目录与索引清单.md</span>
+                    <span class="toc-date">INDEX</span>
+                  </li>
+                  <li>
+                    <span class="toc-idx">02</span>
+                    <span class="toc-name">【合集】微信公众号文章汇总.xlsx</span>
+                    <span class="toc-date">DATA</span>
+                  </li>
+                  <li>
+                    <span class="toc-idx">03</span>
+                    <span class="toc-name">单篇独立文章_Markdown / HTML / PDF</span>
+                    <span class="toc-date">EACH</span>
+                  </li>
+                  <li>
+                    <span class="toc-idx">04</span>
+                    <span class="toc-name">合并总文档（超 80 篇自动分卷）</span>
+                    <span class="toc-date">BOOK</span>
+                  </li>
+                  <li>
+                    <span class="toc-idx">05</span>
+                    <span class="toc-name">images/（图片本地化零外链）</span>
+                    <span class="toc-date">ASSET</span>
+                  </li>
+                </ul>
+
+                <div class="folio-formats">
+                  <span class="fmt-tag wechat">微信读书通道</span>
+                  <span class="fmt-tag primary">MD</span>
+                  <span class="fmt-tag primary">DOCX</span>
+                  <span class="fmt-tag primary">HTML</span>
+                  <span class="fmt-tag primary">PDF</span>
+                  <span class="fmt-tag">TXT</span>
+                  <span class="fmt-tag">RSS</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 真实导出文件夹截图浮标 -->
+          <div class="floating-proof" data-lightbox-src="assets/screenshots/export-folder.png" data-lightbox-caption="实际导出的合集目录结构：共享图片资源、分格式独立文章文件夹、合并总文档与 Excel 索引表">
+            <div class="floating-proof-thumb">
+              <img src="assets/screenshots/export-folder.png" alt="导出文件夹缩略图" />
+            </div>
+            <div class="floating-proof-text">
+              <strong>真实导出目录截图</strong>
+              <span>点击放大查看成品结构 ↗</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 细线提要栏 -->
+    <div class="press-ribbon">
+      <div class="container press-ribbon-inner">
+        <div class="ribbon-cell">
+          <span class="ribbon-label">CHANNELS</span>
+          <span class="ribbon-value">微信读书通道</span>
+          <span class="ribbon-sub">边抓边存 · 断页不丢进度</span>
+        </div>
+        <div class="ribbon-cell">
+          <span class="ribbon-label">EXPORT FORMATS</span>
+          <span class="ribbon-value">5 种文档 + 数据表</span>
+          <span class="ribbon-sub">MD / DOCX / HTML / PDF / TXT / XLSX</span>
+        </div>
+        <div class="ribbon-cell">
+          <span class="ribbon-label">PLATFORMS</span>
+          <span class="ribbon-value">Win &amp; macOS</span>
+          <span class="ribbon-sub">安装包 / 便携包 / M 系列 &amp; Intel</span>
+        </div>
+        <div class="ribbon-cell">
+          <span class="ribbon-label">LICENSE</span>
+          <span class="ribbon-value">MIT 开源免费</span>
+          <span class="ribbon-sub">数据全在本机 · 拒绝黑灰产倒卖</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 三个核心主张 -->
+    <section class="section">
+      <div class="container">
+        <div class="pillars-grid reveal">
+          <article class="pillar">
+            <span class="pillar-num green">01</span>
+            <h3>统一走微信读书，专注稳定可用</h3>
+            <p>告别动辄冷却数小时的网页会话频控，也免去复杂的底层逆向环境依赖。登录一次自己的微信读书账号即可按公众号批量拉取可见历史文章，每抓完一页即时写入本地档案。</p>
+          </article>
+          <article class="pillar">
+            <span class="pillar-num">02</span>
+            <h3>出版级多格式，断网永久可读</h3>
+            <p>无论是导入 Obsidian 建双链笔记、用 Word 二次编辑、还是把一个合集文件夹拷进 U 盘永久珍藏，博萃都能按作者与日期打包、自动复制本地配图、超 80 篇自动科学分卷。</p>
+          </article>
+          <article class="pillar">
+            <span class="pillar-num">03</span>
+            <h3>拒绝割韭菜，坚持开源普惠</h3>
+            <p>看到有人把类似归档能力包装高价售卖，作者决定在 2026 年 12 月 4 日以 MIT 许可证全面开源。不想折腾代码直接下发行版，开发者也能自由研读与二次构建。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 交互式：五种出版形态 + 合集整包标本台 -->
+    <section class="section section-tinted" id="formats">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <div class="eyebrow">SPECIMEN · 出版形态</div>
+            <h2 class="section-title">一份归档，五种出版形态</h2>
+          </div>
+          <p class="section-desc">
+            根据你的阅读习惯和知识库工具切换输出格式；同时提供按作者整理好的「合集整包」，直接拷贝整个文件夹就能离线翻阅。
+          </p>
+        </div>
+
+        <div class="specimen-layout reveal">
+          <div class="format-tabs" role="tablist" aria-label="选择导出格式预览">
+            <button class="format-tab active" type="button" role="tab" aria-selected="true" data-format="md">
+              <span>
+                <span class="format-tab-title">Markdown</span>
+                <span class="format-tab-desc">适配 Obsidian / Typora 笔记库</span>
+              </span>
+              <span class="format-ext">.md</span>
+            </button>
+            <button class="format-tab" type="button" role="tab" aria-selected="false" data-format="docx">
+              <span>
+                <span class="format-tab-title">Word 文档</span>
+                <span class="format-tab-desc">保留层级排版，直接二次编辑</span>
+              </span>
+              <span class="format-ext">.docx</span>
+            </button>
+            <button class="format-tab" type="button" role="tab" aria-selected="false" data-format="html">
+              <span>
+                <span class="format-tab-title">离线 HTML</span>
+                <span class="format-tab-desc">单文件资源内嵌，断网永久可读</span>
+              </span>
+              <span class="format-ext">.html</span>
+            </button>
+            <button class="format-tab" type="button" role="tab" aria-selected="false" data-format="pdf">
+              <span>
+                <span class="format-tab-title">出版级 PDF</span>
+                <span class="format-tab-desc">规整页面输出，适合打印珍藏</span>
+              </span>
+              <span class="format-ext">.pdf</span>
+            </button>
+            <button class="format-tab" type="button" role="tab" aria-selected="false" data-format="txt">
+              <span>
+                <span class="format-tab-title">纯文本流</span>
+                <span class="format-tab-desc">契合本地大模型 RAG 知识库喂料</span>
+              </span>
+              <span class="format-ext">.txt</span>
+            </button>
+            <button class="format-tab" type="button" role="tab" aria-selected="false" data-format="bundle">
+              <span>
+                <span class="format-tab-title">作者合集整包</span>
+                <span class="format-tab-desc">目录索引 + 分卷总册 + 数据表</span>
+              </span>
+              <span class="format-ext">DIR</span>
+            </button>
+          </div>
+
+          <div class="specimen-stage">
+            <div class="specimen-bar">
+              <span id="specimen-filename">2026-12-20_把公众号文章做成书.md</span>
+              <span class="specimen-badge" id="specimen-badge">Obsidian / Typora 友好</span>
+            </div>
+
+            <!-- Markdown -->
+            <div class="specimen-panel active" data-format-panel="md">
+              <pre class="code-specimen"><code><span class="cm">---</span>
+<span class="kw">title:</span> <span class="str">"把公众号文章做成可检索的本地书库"</span>
+<span class="kw">author:</span> <span class="str">"艺杯羹"</span>
+<span class="kw">date:</span> <span class="str">2026-12-20</span>
+<span class="kw">source:</span> <span class="str">https://mp.weixin.qq.com/s/xxxxxxxx</span>
+<span class="cm">---</span>
+
+<span class="hd"># 把公众号文章做成可检索的本地书库</span>
+
+&gt; 本文档已由 博萃 离线归档，所有图片保存于本地相对路径，不依赖图床。
+
+<span class="hd">## 一、为什么值得把好文章留下来</span>
+
+![架构示意](./images/001_cover.jpg)
+
+正文经过 BeautifulSoup 语义清洗后再转换为干净的 Markdown，
+可直接拖入 Obsidian、Logseq 或 Typora 建立双向链接与全文检索。</code></pre>
+            </div>
+
+            <!-- DOCX -->
+            <div class="specimen-panel" data-format-panel="docx">
+              <div class="doc-specimen">
+                <h3 class="doc-specimen-h1">把公众号文章做成可检索的本地书库</h3>
+                <div class="doc-specimen-meta">公众号：艺杯羹　|　发布日期：2026-12-20　|　整理排版：博萃归档</div>
+                <div class="doc-specimen-h2">一、为什么值得把好文章留下来</div>
+                <p>原生 Microsoft Word 文档结构，完整保留标题层级、段落间距、引用块与图文混排顺序，打开即可继续批注、删改或发送给团队协作。</p>
+                <div class="doc-specimen-h2">二、支持三档配图策略</div>
+                <p>导出前可自由选择「缩略图 / 原图 / 无图」三档模式，内置 Pillow 等比压缩控制体积，兼顾打印清晰度与合集文件大小。</p>
+              </div>
+            </div>
+
+            <!-- HTML -->
+            <div class="specimen-panel" data-format-panel="html">
+              <div class="html-specimen">
+                <div class="html-specimen-nav">
+                  <span>file:///downloads/2026-12-20_offline.html</span>
+                  <span>OFFLINE READY</span>
+                </div>
+                <div class="html-specimen-body">
+                  <span class="html-pill">单文件独立网页 · 图片资源内嵌</span>
+                  <h3 class="doc-specimen-h1" style="font-size:19px;">把公众号文章做成可检索的本地书库</h3>
+                  <p style="font-size:13.5px;color:var(--ink-2);margin:8px 0 12px;">无需任何外部 CSS、JS 或 CDN 图床，双击即可在任意浏览器中还原舒适的响应式排版。即使原公众号链接失效，本地副本依然完整如初。</p>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--ink-3);">
+                    <span class="fmt-tag">自适应手机/桌面</span>
+                    <span class="fmt-tag">Base64 内嵌图</span>
+                    <span class="fmt-tag">自带原文出处链接</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- PDF -->
+            <div class="specimen-panel" data-format-panel="pdf">
+              <div class="pdf-sheet">
+                <div class="pdf-page">
+                  <div class="pdf-page-head"><span>博萃 · 典藏卷</span><span>封面</span></div>
+                  <div class="pdf-page-body">
+                    <span class="pdf-cover-mark">COLLECTION · 2026</span>
+                    <h4 class="pdf-page-title">艺杯羹<br />公众号文章合集</h4>
+                    <p style="font-size:12px;color:var(--ink-3);margin:0;">调用系统 Edge / Chrome 无头打印引擎生成，分页自然、字体锐利、适合长期存档与纸质打印。</p>
+                  </div>
+                  <div class="pdf-page-foot">整理排版：博萃 (WeChat-Publisher)</div>
+                </div>
+                <div class="pdf-page">
+                  <div class="pdf-page-head"><span>第 01 篇</span><span>正文页</span></div>
+                  <div class="pdf-page-body">
+                    <div class="pdf-line" style="width:74%;height:11px;background:#d6d0c4;margin-bottom:12px;"></div>
+                    <div class="pdf-line"></div>
+                    <div class="pdf-line med"></div>
+                    <div class="pdf-line"></div>
+                    <div class="pdf-line short" style="margin-bottom:14px;"></div>
+                    <div class="pdf-line"></div>
+                    <div class="pdf-line med"></div>
+                    <div class="pdf-line short"></div>
+                  </div>
+                  <div class="pdf-page-foot">— 1 / 48 —</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- TXT -->
+            <div class="specimen-panel" data-format-panel="txt">
+              <pre class="code-specimen"><code>标题：把公众号文章做成可检索的本地书库
+作者：艺杯羹
+时间：2026-12-20
+链接：https://mp.weixin.qq.com/s/xxxxxxxx
+------------------------------------------------------------
+
+一、为什么值得把好文章留下来
+
+剥离全部 HTML 标签与样式噪音，只保留干净连贯的纯文本段落。
+特别适合批量导入本地大模型知识库（RAG）、向量切片检索，
+或直接进行词频分析与内容总结。</code></pre>
+            </div>
+
+            <!-- Bundle -->
+            <div class="specimen-panel" data-format-panel="bundle">
+              <div class="folder-shot-wrap" data-lightbox-src="assets/screenshots/export-folder.png" data-lightbox-caption="实际导出的合集目录结构：包含共享 images/、各格式单篇独立文章、合并总文档、Excel 合集表与 Markdown 目录索引">
+                <img src="assets/screenshots/export-folder.png" alt="博萃导出的合集文件夹截图" />
+                <div class="folder-shot-caption">
+                  <span>实拍成品目录：【王晨曦】文章合集（含索引、Excel、分格式子目录与合并总文档）</span>
+                  <span style="color:var(--blue);font-weight:500;">点击放大 ↗</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="specimen-note">
+              <span><b>图片选项：</b>缩略图 / 原图 / 无图三档</span>
+              <span><b>导出顺序：</b>严格跟随页面当前排序</span>
+              <span><b>大合集策略：</b>超过 80 篇自动科学分卷</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 核心功能编排矩阵 -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <div class="eyebrow">CAPABILITIES · 核心能力</div>
+            <h2 class="section-title">围绕「省心归档」打磨的每一处细节</h2>
+          </div>
+          <p class="section-desc">
+            不只是把正文抓下来，更把索引、排序、进度、增量备份和日常追更串成一套完整的本地工作流。
+          </p>
+        </div>
+
+        <div class="features-editorial">
+          <!-- 头条横幅卡：链接与标题清单 -->
+          <article class="feat-card feature-split reveal">
+            <div>
+              <div class="feat-icon green" aria-hidden="true">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              </div>
+              <span class="feat-tag">INDEX BACKUP · 建议同步后先做这一步</span>
+              <h3>一键提取标题与链接清单</h3>
+              <p>同步完文章列表后，可立即导出纯 URL 或「序号 + 标题 + 链接」格式化文本，支持一键复制到剪贴板或保存为 TXT。即使换电脑或重新同步，手里始终有一份完整索引备份。</p>
+              <ul class="feat-list">
+                <li>严格跟随页面当前排序（从新到旧 / 从旧到新 / 按阅读或点赞）</li>
+                <li>配合关键词即时过滤，只导出你筛选出的目标文章</li>
+                <li>支持把范围清单作为知识库目录或批量核对依据</li>
+              </ul>
+            </div>
+            <div class="shot-frame" data-lightbox-src="assets/screenshots/step-links.png" data-lightbox-caption="导出标题+链接弹窗：支持复制全部到剪贴板与下载 TXT 文本">
+              <img src="assets/screenshots/step-links.png" alt="导出标题与链接清单界面截图" loading="lazy" />
+              <span class="shot-zoom-hint">点击放大</span>
+            </div>
+          </article>
+
+          <article class="feat-card reveal">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+            </div>
+            <span class="feat-tag">v1.0.3 新增</span>
+            <h3>按时间范围导出数据表</h3>
+            <p>支持近一年、近半年、近 90 天、近 30 天、全部及自定义起止日期，一键生成 Excel + CSV 数据表，整列无数据的字段自动省略，也可直接送入批量导出队列。</p>
+          </article>
+
+          <article class="feat-card reveal">
+            <div class="feat-icon" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            </div>
+            <span class="feat-tag">FULL-PIPELINE PROGRESS</span>
+            <h3>全链路真实进度条</h3>
+            <p>单篇下载（抓正文 → 下图片 i/N → 生成格式）、ZIP 打包下载（服务端打包 + 浏览器接收）、数据导出全程实时可视化，告别“卡住没反应”的盲等焦虑。</p>
+          </article>
+
+          <article class="feat-card reveal">
+            <div class="feat-icon green" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+            </div>
+            <span class="feat-tag">PRIVATE RSS</span>
+            <h3>私有 RSS 订阅巡检</h3>
+            <p>为每个收藏的公众号生成标准 RSS Feed，后台定时增量检查更新。把喜欢的公众号接进你的阅读器，安静追更不被算法打扰。</p>
+          </article>
+
+          <article class="feat-card wide reveal">
+            <div class="feat-icon ink" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </div>
+            <span class="feat-tag">DATA MERGE</span>
+            <h3>支持导入数据包补全互动指标</h3>
+            <p>微信读书通道列表接口不返回阅读量、点赞和在看数；如果你手头有带互动字段的 Excel / JSON / CSV 数据包，可以通过「导入数据包」一键合并到本地档案，随后按阅读量或点赞量排序导出。</p>
+          </article>
+
+          <article class="feat-card wide reveal">
+            <div class="feat-icon ink" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </div>
+            <span class="feat-tag">ACCOUNT POOL &amp; UPDATE</span>
+            <h3>智能切号保活与一键检查更新</h3>
+            <p>内置微信读书账号池与签名的静默续期机制，v1.0.4 进一步修复限流误报与切号异常，并内置可视化「检查更新」弹窗——新版本发布后自动匹配对应平台与芯片架构。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 五步图文使用教程 -->
+    <section class="section section-tinted" id="guide">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <div class="eyebrow eyebrow-green">WALKTHROUGH · 真实界面指引</div>
+            <h2 class="section-title">五步完成第一次全量归档</h2>
+          </div>
+          <p class="section-desc">
+            启动软件后会自动在浏览器打开本地工作台（默认 <code>http://127.0.0.1:5200</code>）。所有截图均来自实际操作流程，点击可放大查看。
+          </p>
+        </div>
+
+        <div class="steps-list">
+          <div class="step-row reveal">
+            <div class="step-marker"><div class="step-num">01</div></div>
+            <div class="step-content">
+              <h3>登录自己的微信读书账号</h3>
+              <p>打开管理界面右上角的账号状态区，按提示扫码登录微信读书，看到「当前账号可用」即可开始同步。这是拉取公众号历史文章的前提。</p>
+              <div class="step-tip green">
+                <span>提示：本项目只读取你用自己账号在微信读书里本来就能看到的公众号内容，不保存你的账号密码。</span>
+              </div>
+            </div>
+            <div class="step-media">
+              <div class="shot-frame" data-lightbox-src="assets/screenshots/step-login.png" data-lightbox-caption="第一步：确认右上角显示「微信读书 · 当前账号可用」">
+                <img src="assets/screenshots/step-login.png" alt="登录微信读书账号状态截图" loading="lazy" />
+                <span class="shot-zoom-hint">点击放大</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-row reveal">
+            <div class="step-marker"><div class="step-num">02</div></div>
+            <div class="step-content">
+              <h3>粘贴任意一篇推文链接并建档</h3>
+              <p>在微信里打开目标公众号，复制任意一篇文章链接（形如 <code>https://mp.weixin.qq.com/s/...</code>），粘贴到「公众号建档与全量归档」输入框并点击「解析并建立档案」。程序会自动识别 fakeid、昵称和头像写入本地库。</p>
+              <button type="button" class="step-sub-shot" data-lightbox-src="assets/screenshots/step-profile.png" data-lightbox-caption="在微信中找到目标公众号，复制其任意一篇文章链接即可">
+                查看：如何在微信找到目标公众号 ↗
+              </button>
+              <button type="button" class="step-sub-shot" style="margin-left:16px;" data-lightbox-src="assets/screenshots/archive-list.png" data-lightbox-caption="建档成功后，在已归档卡片列表点击「查看文章」即可进入同步与下载页">
+                查看：建档后的卡片列表 ↗
+              </button>
+            </div>
+            <div class="step-media">
+              <div class="shot-frame" data-lightbox-src="assets/screenshots/step-archive.png" data-lightbox-caption="第二步：粘贴推文链接，自动解析公众号 fakeid 并建立本地档案">
+                <img src="assets/screenshots/step-archive.png" alt="粘贴推文链接解析建档截图" loading="lazy" />
+                <span class="shot-zoom-hint">点击放大</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-row reveal">
+            <div class="step-marker"><div class="step-num">03</div></div>
+            <div class="step-content">
+              <h3>刷新 / 同步历史推文</h3>
+              <p>进入「文章下载」页，在顶部下拉框选中目标公众号，点击「刷新 / 同步推文」。程序会通过微信读书通道逐页拉取，<strong>每抓完一页就即时写入本地档案</strong>，中途刷新或切换都不会丢进度。</p>
+              <div class="step-tip amber">
+                <span>抓取范围取决于微信读书中该公众号能翻到的全部内容。若短时间频繁同步触发限流，请暂停 30～60 分钟再试，不要连续猛点。</span>
+              </div>
+            </div>
+            <div class="step-media">
+              <div class="shot-frame" data-lightbox-src="assets/screenshots/step-sync.png" data-lightbox-caption="第三步：通过微信读书通道逐页同步历史文章并实时落盘">
+                <img src="assets/screenshots/step-sync.png" alt="同步推文与历史文章列表截图" loading="lazy" />
+                <span class="shot-zoom-hint">点击放大</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-row reveal">
+            <div class="step-marker"><div class="step-num">04</div></div>
+            <div class="step-content">
+              <h3>先导出标题与链接做备份（推荐）</h3>
+              <p>同步完成后，建议先点一次「导出标题+链接」，将当前排序与筛选下的所有标题和 URL 保存为 TXT 文本。之后无论重装、换机还是做目录索引，都随时可以对照核查。</p>
+            </div>
+            <div class="step-media">
+              <div class="shot-frame" data-lightbox-src="assets/screenshots/step-links.png" data-lightbox-caption="第四步：导出标题+链接清单，支持一键复制或下载 TXT">
+                <img src="assets/screenshots/step-links.png" alt="导出标题与链接清单截图" loading="lazy" />
+                <span class="shot-zoom-hint">点击放大</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-row reveal">
+            <div class="step-marker"><div class="step-num">05</div></div>
+            <div class="step-content">
+              <h3>选择格式，批量导出为成品合集</h3>
+              <p>勾选目标文章（支持全选 / 反选 / 关键词过滤），挑选 Markdown、Word、离线 HTML、PDF 或纯文本，再设置图片档位后点击「批量导出」。导出成品统一存放在本地 <code>downloads/</code> 目录，整包拷走即可离线翻阅。</p>
+              <div class="step-tip">
+                <span>首次使用导出功能时，关注作者公众号「<strong>艺杯羹</strong>」回复关键词「<strong>文章</strong>」即可免费获取激活密钥。</span>
+              </div>
+            </div>
+            <div class="step-media">
+              <div class="shot-frame" data-lightbox-src="assets/screenshots/export-folder.png" data-lightbox-caption="第五步：导出的成品合集目录结构，含共享图片、独立单篇、合并总文档与 Excel 索引">
+                <img src="assets/screenshots/export-folder.png" alt="多格式批量导出目录成品截图" loading="lazy" />
+                <span class="shot-zoom-hint">点击放大</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 下载中心 -->
+    <section class="section" id="download">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <div class="eyebrow">DOWNLOAD · 获取发行版</div>
+            <h2 class="section-title">下载博萃桌面版</h2>
+          </div>
+          <p class="section-desc">
+            开箱即用，无需手动安装 Python 环境。安装包均托管在 GitHub Releases 官方仓库，支持版本覆盖升级且自动保留本地文章数据。
+          </p>
+        </div>
+
+        <div class="download-controls reveal">
+          <div class="os-switch" role="tablist" aria-label="选择操作系统">
+            <button class="os-tab active" type="button" role="tab" aria-selected="true" data-os="windows">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2 4.5 10.5 3.3v8H2v-6.8Zm9.5-1.4L22 1.5v9.8H11.5V3.1ZM2 12.7h8.5v8L2 19.5v-6.8Zm9.5 0H22v9.8l-10.5-1.6v-8.2Z"/></svg>
+              Windows 10 / 11
+            </button>
+            <button class="os-tab" type="button" role="tab" aria-selected="false" data-os="macos">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.36 12.8c.02 2.27 1.99 3.03 2.01 3.04-.02.05-.31 1.08-1.04 2.13-.62.91-1.27 1.82-2.29 1.84-1 .02-1.32-.59-2.46-.59s-1.5.57-2.45.61c-.98.04-1.73-.98-2.36-1.89-1.28-1.85-2.26-5.23-.95-7.52.65-1.14 1.82-1.86 3.09-1.88.96-.02 1.87.65 2.46.65s1.69-.8 2.86-.68c.49.02 1.85.2 2.72 1.48-.07.04-1.63.95-1.61 2.81ZM14.5 6.4c.52-.63.88-1.51.78-2.4-.76.03-1.67.5-2.22 1.13-.48.56-.91 1.46-.8 2.33.84.07 1.71-.43 2.24-1.06Z"/></svg>
+              macOS 11+
+            </button>
+          </div>
+
+          <div class="release-status">
+            <span class="release-ver-badge" data-release-version>v1.0.4</span>
+            <span id="release-date-label">最新版本</span>
+            <a class="btn-ghost" id="all-releases-link" href="https://github.com/yibeigen/WeChat-Publisher/releases" target="_blank" rel="noopener noreferrer">全部历史版本 ↗</a>
+          </div>
+        </div>
+
+        <!-- Windows -->
+        <div class="download-panel active" data-os-panel="windows">
+          <div class="download-grid">
+            <article class="dl-card recommended">
+              <div class="dl-card-head">
+                <h3>Windows 安装版</h3>
+                <span class="dl-rec-badge">推荐</span>
+              </div>
+              <div class="dl-file" data-asset-name="win-setup">WeChat-Publisher-Setup-v1.0.4.exe</div>
+              <p class="dl-desc">双击按简体中文向导安装，免管理员权限、自动创建开始菜单与桌面快捷方式，支持一键卸载。后续升级直接覆盖安装，已归档文章与配置自动保留。</p>
+              <div class="dl-actions">
+                <a class="btn btn-blue" data-asset-link="win-setup" href="https://github.com/yibeigen/WeChat-Publisher/releases/download/v1.0.4/WeChat-Publisher-Setup-v1.0.4.exe" target="_blank" rel="noopener noreferrer">下载安装版</a>
+                <span class="dl-size" data-asset-size="win-setup">GitHub Releases</span>
+              </div>
+            </article>
+
+            <article class="dl-card">
+              <div class="dl-card-head">
+                <h3>免安装便携绿色版</h3>
+                <span class="dl-rec-badge green">便携解压</span>
+              </div>
+              <div class="dl-file" data-asset-name="win-zip">WeChat-Publisher-Windows-v1.0.4.zip</div>
+              <p class="dl-desc">适合放 U 盘或自定义目录使用，解压后双击 <code>WeChat-Publisher.exe</code> 即可启动。升级时将新版压缩包解压覆盖到原目录，注意保留 <code>data/</code> 文件夹。</p>
+              <div class="dl-actions">
+                <a class="btn btn-secondary" data-asset-link="win-zip" href="https://github.com/yibeigen/WeChat-Publisher/releases/download/v1.0.4/WeChat-Publisher-Windows-v1.0.4.zip" target="_blank" rel="noopener noreferrer">下载绿色版 ZIP</a>
+                <span class="dl-size" data-asset-size="win-zip">GitHub Releases</span>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <!-- macOS -->
+        <div class="download-panel" data-os-panel="macos">
+          <div class="download-grid">
+            <article class="dl-card recommended">
+              <div class="dl-card-head">
+                <h3>Apple Silicon 芯片版</h3>
+                <span class="dl-rec-badge">M1 / M2 / M3 / M4</span>
+              </div>
+              <div class="dl-file" data-asset-name="mac-arm-dmg">WeChat-Publisher-macOS-Lite-arm64-v1.0.4.dmg</div>
+              <p class="dl-desc">专为搭载 Apple 芯片的 Mac 原生构建。打开 DMG 后将 <code>WeChat-Publisher.app</code> 拖入「应用程序」文件夹，数据保存于 <code>~/Library/Application Support/WeChat MP Tools</code>。</p>
+              <div class="dl-actions">
+                <a class="btn btn-blue" data-asset-link="mac-arm-dmg" href="https://github.com/yibeigen/WeChat-Publisher/releases/download/v1.0.4/WeChat-Publisher-macOS-Lite-arm64-v1.0.4.dmg" target="_blank" rel="noopener noreferrer">下载 DMG</a>
+                <a class="btn btn-secondary" data-asset-link="mac-arm-zip" href="https://github.com/yibeigen/WeChat-Publisher/releases/download/v1.0.4/WeChat-Publisher-macOS-Lite-arm64-v1.0.4.zip" target="_blank" rel="noopener noreferrer">ZIP 包</a>
+                <span class="dl-size" data-asset-size="mac-arm-dmg">macOS 11+</span>
+              </div>
+            </article>
+
+            <article class="dl-card">
+              <div class="dl-card-head">
+                <h3>Intel 芯片版</h3>
+                <span class="dl-rec-badge green">x86_64</span>
+              </div>
+              <div class="dl-file" data-asset-name="mac-x64-dmg">WeChat-Publisher-macOS-Lite-x86_64-v1.0.4.dmg</div>
+              <p class="dl-desc">适用于早期 Intel 处理器 Mac 机型。升级版本时直接替换「应用程序」中的 App 即可，原有文章档案与配置不会丢失。</p>
+              <div class="dl-actions">
+                <a class="btn btn-secondary" data-asset-link="mac-x64-dmg" href="https://github.com/yibeigen/WeChat-Publisher/releases/download/v1.0.4/WeChat-Publisher-macOS-Lite-x86_64-v1.0.4.dmg" target="_blank" rel="noopener noreferrer">下载 DMG</a>
+                <a class="btn btn-secondary" data-asset-link="mac-x64-zip" href="https://github.com/yibeigen/WeChat-Publisher/releases/download/v1.0.4/WeChat-Publisher-macOS-Lite-x86_64-v1.0.4.zip" target="_blank" rel="noopener noreferrer">ZIP 包</a>
+                <span class="dl-size" data-asset-size="mac-x64-dmg">macOS 11+</span>
+              </div>
+            </article>
+          </div>
+
+          <div class="mac-callout">
+            <h4>首次打开提示“无法验证开发者 / 已损坏”？</h4>
+            <p>安装包未使用 Apple 开发者证书签名。首次启动请按住 <strong>Control 点击图标 → 选择「打开」→ 再点一次「打开」</strong>；若仍被 Gatekeeper 拦截，在终端执行下面这行命令即可放行：</p>
+            <div class="cmd-box">
+              <code>xattr -cr /Applications/WeChat-Publisher.app</code>
+              <button type="button" class="cmd-copy" data-copy="xattr -cr /Applications/WeChat-Publisher.app" data-copy-label="放行命令">复制命令</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 开发者源码启动条 -->
+        <div class="source-strip reveal">
+          <div>
+            <div class="source-strip-title">开发者也可直接从源码运行或自行打包</div>
+            <div class="source-strip-sub">依赖精简，支持 <code>build_release.py</code>（Win）与 <code>build_release_mac.py</code>（Mac）</div>
+          </div>
+          <div class="source-cmds">
+            <code>git clone https://github.com/yibeigen/WeChat-Publisher.git</code>
+            <code>pip install -r requirements.txt &amp;&amp; python app.py</code>
+            <button type="button" class="copy-chip" data-copy="git clone https://github.com/yibeigen/WeChat-Publisher.git && cd WeChat-Publisher && pip install -r requirements.txt && python app.py" data-copy-label="源码启动命令">一键复制</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 精简架构流图 -->
+    <section class="section section-tinted">
+      <div class="container">
+        <div class="section-head reveal">
+          <div>
+            <div class="eyebrow">ARCHITECTURE · 本地优先设计</div>
+            <h2 class="section-title">单进程本地服务，数据不经第三方服务器</h2>
+          </div>
+          <p class="section-desc">
+            精简后的架构由原生 JS 前端工作台与本地 Flask 四大蓝图组成，无数据库运维负担，所有凭证与文章均为透明可见的本地文件。
+          </p>
+        </div>
+
+        <div class="arch-card reveal">
+          <div class="arch-flow">
+            <div class="arch-node">
+              <span class="arch-layer">01 · SPA 前端</span>
+              <strong>浏览器管理工作台</strong>
+              <span><code>frontend/</code> 原生 JS 免构建，四页签 hash 路由，默认 127.0.0.1:5200</span>
+            </div>
+            <div class="arch-node highlight">
+              <span class="arch-layer">02 · FLASK API</span>
+              <strong>四大业务蓝图</strong>
+              <span><code>auth</code> / <code>accounts</code> / <code>articles</code> / <code>updater</code> 与后台任务锁</span>
+            </div>
+            <div class="arch-node wechat">
+              <span class="arch-layer">03 · SYNC ENGINE</span>
+              <strong>微信读书通道与账号池</strong>
+              <span><code>account_pool</code> 智能切号保活，<code>weread_signer</code> 签名续期</span>
+            </div>
+            <div class="arch-node">
+              <span class="arch-layer">04 · LOCAL STORE</span>
+              <strong>透明 JSON 档案库</strong>
+              <span><code>data/</code> 即时持久化列表、全文与配图，<code>rss_scheduler</code> 增量巡检</span>
+            </div>
+            <div class="arch-node highlight">
+              <span class="arch-layer">05 · EXPORT</span>
+              <strong>出版级导出引擎</strong>
+              <span><code>own_export</code> 与 <code>collection_export</code> 零联网产出 <code>downloads/</code></span>
+            </div>
+          </div>
+          <div class="arch-foot">
+            <span>目录即数据：直接备份 <code>data/</code> 与 <code>downloads/</code> 即可完整迁移。</span>
+            <a href="https://github.com/yibeigen/WeChat-Publisher/blob/master/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer" style="color:var(--blue);font-weight:500;">阅读完整 ARCHITECTURE.md ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 更新日志 + 常见问题 -->
+    <section class="section" id="changelog">
+      <div class="container dual-grid">
+        <div class="reveal">
+          <h2 class="sub-heading">
+            <span>更新日志</span>
+            <a href="https://github.com/yibeigen/WeChat-Publisher/releases" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a>
+          </h2>
+
+          <div class="timeline">
+            <article class="tl-item latest">
+              <div class="tl-meta">
+                <span class="tl-ver">v1.0.4</span>
+                <span class="tl-date">2026-12-21</span>
+              </div>
+              <h4>稳定性、更新体验与安全修复</h4>
+              <ul>
+                <li>修复微信读书限流误报与切号异常，提升多号池调度稳定性</li>
+                <li>新增可视化「检查更新」弹窗与下载进度提示，自动匹配平台/架构</li>
+                <li>安全校验与 RSS 订阅巡检逻辑优化，打包版本统一对齐 v1.0.4</li>
+              </ul>
+            </article>
+
+            <article class="tl-item">
+              <div class="tl-meta">
+                <span class="tl-ver">v1.0.3</span>
+                <span class="tl-date">2026-12-13</span>
+              </div>
+              <h4>导出顺序修复、全链路进度条与数据表导出</h4>
+              <ul>
+                <li>批量导出与链接清单严格跟随页面当前排序（含合集文档与 Excel）</li>
+                <li>新增按时间范围导出 Excel + CSV 数据表，空列自动省略</li>
+                <li>单篇下载 / ZIP 打包 / 数据导出全程可视化真实进度条</li>
+                <li>限流提示升级为四步排查指引（区分 -2041 未激活与 -2014 频控）</li>
+              </ul>
+            </article>
+
+            <article class="tl-item">
+              <div class="tl-meta">
+                <span class="tl-ver">OPEN</span>
+                <span class="tl-date">2026-12-04</span>
+              </div>
+              <h4>正式开放全部源代码（MIT）</h4>
+              <ul>
+                <li>结束公测闭源阶段，开源全部前后端与跨平台打包脚本</li>
+              </ul>
+            </article>
+
+            <article class="tl-item">
+              <div class="tl-meta">
+                <span class="tl-ver">v1.0.2</span>
+                <span class="tl-date">2026-12</span>
+              </div>
+              <h4>全面切换微信读书通道</h4>
+              <ul>
+                <li>修复列表仅抓 50 篇即误判结束的问题，新增强制「重新加载」绕过旧缓存</li>
+              </ul>
+            </article>
+          </div>
+        </div>
+
+        <div class="reveal">
+          <h2 class="sub-heading">
+            <span>常见问题与排查</span>
+            <a href="https://github.com/yibeigen/WeChat-Publisher/issues" target="_blank" rel="noopener noreferrer">提交反馈 ↗</a>
+          </h2>
+
+          <div class="faq-list">
+            <details class="faq-item" open>
+              <summary>如何免费获取导出激活密钥？<span class="faq-plus" aria-hidden="true">+</span></summary>
+              <div class="faq-body">
+                <p>首次使用导出功能时，在软件内点击「软件激活」，用微信扫码关注作者公众号 <strong>【艺杯羹】</strong>，在后台回复关键词 <code>文章</code>，即可免费获取专属激活密钥。全部导出与归档能力永久免费，无需任何付费。</p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary>同步提示 -2041 或 -2014 限流怎么办？<span class="faq-plus" aria-hidden="true">+</span></summary>
+              <div class="faq-body">
+                <ol>
+                  <li><strong>错误码 -2041（账号未激活）</strong>：打开手机微信读书 App，随便搜索并打开一篇公众号文章阅读即可激活该号。</li>
+                  <li><strong>错误码 -2014（频率限流）</strong>：停止连续点击，静默等待 30～60 分钟后再重新加载。</li>
+                  <li><strong>排查 IP 与账号</strong>：可临时切换手机热点测试，区分是当前网络 IP 还是单个账号触发频控。</li>
+                  <li><strong>断点不丢进度</strong>：已抓取的页面已即时落盘，冷却后继续同步不会白跑。</li>
+                </ol>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary>为什么列表里的阅读量、点赞、在看显示为 “-”？<span class="faq-plus" aria-hidden="true">+</span></summary>
+              <div class="faq-body">
+                <p>微信读书通道的列表接口本身不返回互动数据（阅读量 / 点赞 / 在看）。如果你手里已有包含这些指标的 Excel、JSON 或 CSV 数据包，可点击「导入数据包」进行本地合并，之后即可按互动量排序导出。</p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary>升级新版本会不会丢失已归档的文章和配置？<span class="faq-plus" aria-hidden="true">+</span></summary>
+              <div class="faq-body">
+                <p>不会。Windows 安装版直接双击新版安装包覆盖安装会自动保留数据；Windows 绿色版解压覆盖时请勿删除 <code>data/</code> 目录；macOS 数据保存在 <code>~/Library/Application Support/WeChat MP Tools</code>，替换 App 即可无缝升级。</p>
+              </div>
+            </details>
+
+            <details class="faq-item">
+              <summary>想批量导出知乎、微博、CSDN、掘金等其他平台怎么办？<span class="faq-plus" aria-hidden="true">+</span></summary>
+              <div class="faq-body">
+                <p>博萃专注微信公众号生态深度归档。如果你还需要下载知乎专栏、微博长文、CSDN、掘金或任意网页博文，可以使用作者维护的姊妹项目 <a href="https://github.com/yibeigen/wechat-article-exporter" target="_blank" rel="noopener noreferrer" style="color:var(--blue);font-weight:500;">wechat-article-exporter ↗</a>。</p>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 激活、社区交流与赞赏 -->
+    <section class="section section-tinted" id="community">
+      <div class="container">
+        <div class="section-head section-head-centered reveal">
+          <div class="eyebrow eyebrow-green">COMMUNITY · 激活与交流</div>
+          <h2 class="section-title">领取免费密钥，或与作者聊聊使用体验</h2>
+          <p class="section-desc" style="margin-top:14px;">
+            以下二维码均支持点击放大，扫码更清晰。赞赏完全自愿，不影响任何功能使用。
+          </p>
+        </div>
+
+        <div class="qr-grid reveal">
+          <article class="qr-card featured">
+            <div class="qr-frame" data-lightbox-src="assets/qr-official.png" data-lightbox-caption="微信公众号「艺杯羹」：关注后回复关键词「文章」免费获取激活密钥">
+              <img src="assets/qr-official.png" alt="微信公众号艺杯羹二维码" loading="lazy" />
+            </div>
+            <div class="qr-meta">
+              <div class="qr-label">
+                <strong>公众号「艺杯羹」</strong>
+                <span class="qr-chip green">领密钥</span>
+              </div>
+              <p class="qr-desc">微信扫码关注，后台回复关键词 <code>文章</code> 免费获取激活密钥。</p>
+            </div>
+            <div class="qr-card-foot">
+              <span>关键词：文章</span>
+              <button type="button" class="copy-chip" data-copy="文章" data-copy-label="回复关键词">复制关键词</button>
+            </div>
+          </article>
+
+          <article class="qr-card">
+            <div class="qr-frame" data-lightbox-src="assets/qr-wechat.png" data-lightbox-caption="作者个人微信二维码（微信号：peace-83，添加请备注来意）">
+              <img src="assets/qr-wechat.png" alt="作者个人微信二维码" loading="lazy" />
+            </div>
+            <div class="qr-meta">
+              <div class="qr-label">
+                <strong>作者个人微信</strong>
+                <span class="qr-chip">加好友</span>
+              </div>
+              <p class="qr-desc">微信号 <code>peace-83</code>，反馈问题、提建议或申请拉交流群。</p>
+            </div>
+            <div class="qr-card-foot">
+              <span>peace-83</span>
+              <button type="button" class="copy-chip" data-copy="peace-83" data-copy-label="微信号">复制微信号</button>
+            </div>
+          </article>
+
+          <article class="qr-card">
+            <div class="qr-frame" data-lightbox-src="assets/qr-group.png" data-lightbox-caption="博萃·文章导出交流群（微信群码有效期 7 天，如已过期请加作者微信 peace-83 拉群）">
+              <img src="assets/qr-group.png" alt="博萃文章导出微信交流群二维码" loading="lazy" />
+            </div>
+            <div class="qr-meta">
+              <div class="qr-label">
+                <strong>官方微信交流群</strong>
+                <span class="qr-chip">用户群</span>
+              </div>
+              <p class="qr-desc">交流归档心得与获取更新。群码 7 天有效，过期可加作者微信拉群。</p>
+            </div>
+            <div class="qr-card-foot">
+              <span>博萃 · 文章导出交流群</span>
+              <button type="button" class="copy-chip" data-copy="peace-83" data-copy-label="作者微信号">过期加作者</button>
+            </div>
+          </article>
+
+          <article class="qr-card">
+            <div class="qr-frame" data-lightbox-src="assets/qr-sponsor.png" data-lightbox-caption="艺杯羹的微信赞赏码：赞赏完全自愿，所有功能永久免费">
+              <img src="assets/qr-sponsor.png" alt="艺杯羹的微信赞赏码" loading="lazy" />
+            </div>
+            <div class="qr-meta">
+              <div class="qr-label">
+                <strong>赞赏支持</strong>
+                <span class="qr-chip">自愿</span>
+              </div>
+              <p class="qr-desc">业余时间持续维护更新，若工具帮到了你，欢迎请作者喝杯咖啡。</p>
+            </div>
+            <div class="qr-card-foot">
+              <span>心意随意 · 感谢支持</span>
+              <span style="color:var(--green-ink);font-weight:500;">永久免费</span>
+            </div>
+          </article>
+        </div>
+
+        <!-- 作者名片 + 姊妹项目 -->
+        <div class="author-banner reveal">
+          <img src="assets/avatar.png" alt="艺杯羹头像" class="author-avatar" loading="lazy" />
+          <div class="author-info">
+            <h3>艺杯羹 <span class="author-handle">@yibeigen</span></h3>
+            <p>WeChat-Publisher 作者与维护者，专注微信生态内容归档与个人知识管理工具。如果你喜欢这个项目，欢迎到 GitHub 点一颗 Star。</p>
+            <div class="author-links">
+              <a href="https://yibeigen.cn/" target="_blank" rel="noopener noreferrer">个人站点 yibeigen.cn ↗</a>
+              <a href="https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343" target="_blank" rel="noopener noreferrer">CSDN 博客 ↗</a>
+              <a href="https://github.com/yibeigen" target="_blank" rel="noopener noreferrer">GitHub 主页 ↗</a>
+              <button type="button" class="copy-chip" data-copy="3057454077" data-copy-label="QQ 号">QQ: 3057454077</button>
+            </div>
+          </div>
+          <div class="sister-box">
+            <div class="sister-eyebrow">SISTER PROJECT · 全网版</div>
+            <strong>wechat-article-exporter</strong>
+            <p>还需要批量导出知乎、微博长文、CSDN、掘金或任意网页？欢迎使用同一作者维护的全网博文提纯器。</p>
+            <a href="https://github.com/yibeigen/wechat-article-exporter" target="_blank" rel="noopener noreferrer">前往项目仓库 ↗</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 页脚 -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="footer-brand">
+            <img src="assets/logo.svg" alt="博萃 Logo" />
+            <span>博萃 · WeChat-Publisher</span>
+          </div>
+          <p class="footer-about">
+            微信公众号历史文章批量归档与出版级多格式导出工具。所有采集解析与导出均在本机离线完成，基于 MIT 许可证开源。
+          </p>
+        </div>
+
+        <div class="footer-col">
+          <h4>产品导航</h4>
+          <ul>
+            <li><a href="#formats">出版格式预览</a></li>
+            <li><a href="#features">核心功能介绍</a></li>
+            <li><a href="#guide">五步图文教程</a></li>
+            <li><a href="#download">Windows / macOS 下载</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>开源资源</h4>
+          <ul>
+            <li><a href="https://github.com/yibeigen/WeChat-Publisher" target="_blank" rel="noopener noreferrer">GitHub 源码仓库</a></li>
+            <li><a href="https://github.com/yibeigen/WeChat-Publisher/releases" target="_blank" rel="noopener noreferrer">Releases 发行版</a></li>
+            <li><a href="https://github.com/yibeigen/WeChat-Publisher/blob/master/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">架构文档</a></li>
+            <li><a href="https://github.com/yibeigen/WeChat-Publisher/issues" target="_blank" rel="noopener noreferrer">Issues 反馈</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>作者与生态</h4>
+          <ul>
+            <li><a href="https://yibeigen.cn/" target="_blank" rel="noopener noreferrer">艺杯羹主页 (yibeigen.cn)</a></li>
+            <li><a href="https://blog.csdn.net/qq_46987323?spm=1000.2115.3001.5343" target="_blank" rel="noopener noreferrer">CSDN 技术博客</a></li>
+            <li><a href="https://github.com/yibeigen/wechat-article-exporter" target="_blank" rel="noopener noreferrer">全网博文导出器</a></li>
+            <li><a href="https://github.com/yibeigen/WeChat-Publisher/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">MIT 开源许可</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <p class="footer-disclaimer">
+          免责声明：博萃为个人开发者维护的本地归档软件，与腾讯公司及微信官方均无任何关联。仅供个人学习研究、离线备份与合法知识管理使用，原文知识产权归原作者及原平台所有；请勿高频抓取、商用或二次分发。
+        </p>
+        <span>© 2026 艺杯羹 (@yibeigen) · MIT License</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 图片放大灯箱 -->
+  <div class="lightbox" id="lightbox" aria-hidden="true" role="dialog" aria-modal="true" aria-label="图片放大预览">
+    <button class="lightbox-close" id="lightbox-close" type="button" aria-label="关闭预览">×</button>
+    <img class="lightbox-img" id="lightbox-img" src="" alt="" />
+    <div class="lightbox-caption" id="lightbox-caption"></div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="main.js"></script>
+</body>
+</html>

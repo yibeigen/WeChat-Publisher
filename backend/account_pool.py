@@ -676,6 +676,7 @@ class AccountPool:
             "token_preview": token_preview,
             "has_refresh_token": has_refresh,
             "failures": acc.get("failures", 0),
+            "rate_limit_hits": int(acc.get("rate_limit_hits", 0) or 0),
             "save_time": acc.get("save_time", 0),
             "last_used": acc.get("last_used", 0),
             "cooldown_until": acc.get("cooldown_until", 0),
@@ -710,6 +711,15 @@ def borrow_weread_session() -> tuple[str, str, str, dict]:
         "skey": skey,
         "Cookie": f"wr_vid={vid}; wr_skey={skey}",
     }
+    # 【串号根治】每次调度账号时清空当前线程 Session 的 CookieJar，
+    # 防止上一个账号服务端下发的 Set-Cookie（如 wr_rt/wr_fp/wr_localvid）残留污染新账号！
+    try:
+        get_weread_session().cookies.clear()
+    except Exception:
+        pass
+    masked_vid = (vid[:3] + "***" + vid[-2:]) if len(vid) > 5 else "***"
+    logger.info("[WeRead] 当前调度账号: %s (vid=%s, 设备=%s)", acc.get("nickname"), masked_vid, acc.get("deviceName"))
+
     return account_id, vid, token, headers
 
 

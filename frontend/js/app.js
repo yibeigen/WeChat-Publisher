@@ -199,6 +199,9 @@
                     overlay.classList.remove("active");
                     showToast(ls.message || "登录成功", "success");
                     await refreshAccountStatus();
+                    if (typeof window.refreshWereadAccountPill === "function") {
+                        window.refreshWereadAccountPill();
+                    }
                     return;
                 }
 

@@ -387,7 +387,7 @@ def _build_premium_html(articles: List[Dict], author: str, is_pdf: bool = False,
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="referrer" content="no-referrer">
-    <title>{cover_title} - BlogDistiller 离线电子书</title>
+    <title>{cover_title} - {_esc(BRAND_OFFICIAL_ACCOUNT)} 离线电子书</title>
     <style>
         :root[data-theme="light"] {{
             --bg-base: #f8fafc; --sidebar-bg: #f1f5f9; --card-bg: #ffffff; --card-border: #e2e8f0;
@@ -432,15 +432,17 @@ def _build_premium_html(articles: List[Dict], author: str, is_pdf: bool = False,
         .article-title {{ font-size: 1.55rem; font-weight: 800; line-height: 1.35; margin-bottom: 12px; color: var(--text-main); }}
         .article-meta {{ display: flex; gap: 16px; font-size: 0.84rem; color: var(--text-muted); padding-bottom: 16px; border-bottom: 1px solid var(--card-border); margin-bottom: 24px; flex-wrap: wrap; }}
         .article-meta a {{ color: var(--accent); text-decoration: none; }}
-        .markdown-body {{ font-size: 1.02rem; line-height: 1.8; color: var(--text-secondary); }}
+        .markdown-body {{ font-size: 1.02rem; line-height: 1.8; color: var(--text-secondary); overflow-wrap: break-word; word-break: break-word; overflow-x: hidden; }}
+        .markdown-body section, .markdown-body div, .markdown-body p, .markdown-body figure {{ max-width: 100% !important; box-sizing: border-box; }}
+        .markdown-body a {{ color: var(--accent); text-decoration: none; overflow-wrap: anywhere; word-break: break-word; }}
         .markdown-body p {{ margin-bottom: 16px; }}
         .markdown-body h1, .markdown-body h2, .markdown-body h3 {{ color: var(--text-main); font-weight: 700; margin-top: 28px; margin-bottom: 14px; }}
         .markdown-body h2 {{ font-size: 1.35rem; border-bottom: 1px solid var(--card-border); padding-bottom: 6px; }}
         .markdown-body h3 {{ font-size: 1.15rem; }}
         .markdown-body code {{ background: var(--code-bg); border: 1px solid var(--code-border); padding: 2px 6px; border-radius: 4px; font-family: Consolas, monospace; font-size: 0.9em; color: #e11d48; }}
-        .markdown-body pre {{ background: var(--code-bg); border: 1px solid var(--code-border); padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin-bottom: 18px; }}
+        .markdown-body pre {{ max-width: 100%; background: var(--code-bg); border: 1px solid var(--code-border); padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin-bottom: 18px; }}
         .markdown-body pre code {{ background: none; border: none; padding: 0; color: var(--text-main); }}
-        .markdown-body img {{ max-width: 100%; height: auto; border-radius: 8px; margin: 16px auto; display: block; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
+        .markdown-body img {{ max-width: 100% !important; height: auto !important; border-radius: 8px; margin: 16px auto; display: block; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }}
         .markdown-body blockquote {{ border-left: 4px solid var(--accent); padding: 8px 16px; background: var(--accent-subtle); border-radius: 0 8px 8px 0; color: var(--text-secondary); margin-bottom: 16px; }}
         .article-footer-watermark {{ margin-top: 24px; padding-top: 12px; border-top: 1px dashed var(--card-border); font-size: 0.85rem; color: var(--text-muted); text-align: center; font-style: italic; }}
         .disclaimer-badge {{ margin-top: 12px; padding: 10px 14px; background: var(--accent-subtle); border-left: 3px solid var(--accent); border-radius: 4px; font-size: 0.82rem; color: var(--text-secondary); line-height: 1.5; text-align: left; }}
@@ -577,13 +579,16 @@ def _build_single_html(art: Dict, idx: int, now_str: str, author: str) -> str:
         h1.title {{ font-size: 1.8rem; font-weight: 800; line-height: 1.35; margin-bottom: 16px; color: var(--text-primary); }}
         .meta-bar {{ display: flex; flex-wrap: wrap; gap: 16px; padding-bottom: 18px; margin-bottom: 24px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); }}
         .meta-bar a {{ color: var(--accent-color); text-decoration: none; }}
+        .markdown-body {{ overflow-wrap: break-word; word-break: break-word; overflow-x: hidden; }}
+        .markdown-body section, .markdown-body div, .markdown-body p, .markdown-body figure {{ max-width: 100% !important; box-sizing: border-box; }}
+        .markdown-body a {{ color: var(--accent-color); text-decoration: none; overflow-wrap: anywhere; word-break: break-word; }}
         .markdown-body p {{ margin-bottom: 16px; font-size: 1.02rem; }}
         .markdown-body h2 {{ font-size: 1.35rem; margin: 28px 0 14px; border-bottom: 1px solid var(--border-color); padding-bottom: 6px; }}
         .markdown-body h3 {{ font-size: 1.15rem; margin: 20px 0 10px; }}
         .markdown-body code {{ background: var(--code-bg); padding: 2px 6px; border-radius: 4px; font-family: Consolas, monospace; font-size: 0.9em; color: #e11d48; }}
-        .markdown-body pre {{ background: var(--code-bg); border: 1px solid var(--border-color); padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin-bottom: 18px; }}
+        .markdown-body pre {{ max-width: 100%; background: var(--code-bg); border: 1px solid var(--border-color); padding: 16px 20px; border-radius: 8px; overflow-x: auto; margin-bottom: 18px; }}
         .markdown-body pre code {{ background: none; padding: 0; color: var(--text-primary); border: none; }}
-        .markdown-body img {{ max-width: 100%; height: auto; border-radius: 8px; margin: 16px auto; display: block; }}
+        .markdown-body img {{ max-width: 100% !important; height: auto !important; border-radius: 8px; margin: 16px auto; display: block; }}
         .markdown-body blockquote {{ border-left: 4px solid var(--accent-color); padding: 8px 16px; background: rgba(2, 132, 199, 0.05); color: var(--text-secondary); margin-bottom: 16px; border-radius: 0 6px 6px 0; }}
         .footer-note {{ margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--border-color); font-size: 0.78rem; color: var(--text-muted); text-align: center; }}
     </style>
@@ -603,7 +608,7 @@ def _build_single_html(art: Dict, idx: int, now_str: str, author: str) -> str:
             {content}
         </div>
         <div class="footer-note">
-            由 BlogDistiller 离线备份与归档 · 打包时间 {now_str}
+            {_esc(BRAND_FOOTER_NOTE)} · 打包时间 {now_str}
         </div>
     </div>
     <script>

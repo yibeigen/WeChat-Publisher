@@ -74,6 +74,18 @@ def _save_history_locked(history: list):
         save_json(DOWNLOAD_HISTORY_FILE, history)
 
 
+def _append_history_locked(new_entries: list):
+    """线程安全追加下载历史（防止多任务并发导出时互相覆盖历史记录）"""
+    if not new_entries:
+        return
+    with _history_lock:
+        cur = load_json(DOWNLOAD_HISTORY_FILE, [])
+        if not isinstance(cur, list):
+            cur = []
+        cur.extend(new_entries)
+        save_json(DOWNLOAD_HISTORY_FILE, cur)
+
+
 def _prune_old_tasks(max_finished: int = 100, max_age_sec: int = 3600):
     """清理过期的已完成任务，防止 _download_tasks 长期运行导致内存泄漏"""
     now = time.time()
@@ -637,6 +649,37 @@ def save_cached_article_list(fakeid):
     data = request.get_json() or {}
     articles = data.get("articles") or []
 
+    # 保留已有缓存中的合集标签（albums），避免微信读书重新同步后把已归类的合集信息覆盖丢失
+    cache_path = _article_list_path(fakeid)
+    if cache_path.exists():
+        try:
+            from backend.downloader import article_identity_key
+            old_payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            old_articles = old_payload.get("articles") or []
+            old_by_link = {}
+            old_by_title = {}
+            for oa in old_articles:
+                albs = oa.get("albums")
+                if not albs:
+                    continue
+                ol = article_identity_key(oa.get("link") or "")
+                ot = (oa.get("title") or "").strip().lower()
+                if ol:
+                    old_by_link[ol] = albs
+                if ot:
+                    old_by_title[ot] = albs
+            if old_by_link or old_by_title:
+                for na in articles:
+                    if na.get("albums"):
+                        continue
+                    nl = article_identity_key(na.get("link") or "")
+                    nt = (na.get("title") or "").strip().lower()
+                    matched_albs = old_by_link.get(nl) or (old_by_title.get(nt) if nt else None)
+                    if matched_albs:
+                        na["albums"] = matched_albs
+        except Exception:
+            pass
+
     payload = {
         "fakeid": fakeid,
         "nickname": data.get("nickname") or "",
@@ -648,7 +691,7 @@ def save_cached_article_list(fakeid):
     }
     try:
         ARTICLE_LIST_DIR.mkdir(parents=True, exist_ok=True)
-        _article_list_path(fakeid).write_text(
+        cache_path.write_text(
             json.dumps(payload, ensure_ascii=False),
             encoding="utf-8"
         )
@@ -834,6 +877,20 @@ def import_articles_by_links():
                 if sid:
                     link = f"https://mp.weixin.qq.com/s/{sid}"
 
+            # 顺手从文章 HTML 中提取所属合集标签（静默容错，不影响原有导入）
+            art_albums = []
+            try:
+                from backend.wechat_album import extract_albums_from_article_html, _extract_biz_and_author
+                _abiz, _ = _extract_biz_and_author(raw_html, final_url or url)
+                for _alb in extract_albums_from_article_html(raw_html, _abiz):
+                    art_albums.append({
+                        "id": _alb.get("album_id") or _alb.get("title"),
+                        "title": _alb.get("title") or _alb.get("album_id"),
+                        "url": _alb.get("url") or "",
+                    })
+            except Exception:
+                pass
+
             # 复用导入模块的标准化逻辑，保证字段结构与文件导入/列表缓存完全一致
             item = _normalize_item({
                 "title": title,
@@ -841,6 +898,7 @@ def import_articles_by_links():
                 "cover": cover,
                 "update_time": update_time,
                 "author": account_name or "链接导入",
+                "albums": art_albums,
             }, default_author=account_name)
             if item:
                 normalized_articles.append(item)
@@ -877,6 +935,115 @@ def import_articles_by_links():
         + (f"（{len(failed)} 条失败）" if failed else "")
     )
     return jsonify(res)
+
+
+@articles_bp.route("/scan-albums", methods=["POST"])
+def scan_wechat_albums_route():
+    """免凭证探测单篇推文或合集链接关联的公众号合集列表（供确认弹窗与合集采集复用）。"""
+    from backend.wechat_album import scan_albums
+
+    data = request.get_json(silent=True) or {}
+    target = str(data.get("target") or data.get("url") or data.get("urls") or "").strip()
+    if not target:
+        return jsonify({"error": "请提供微信公众号文章链接或合集链接"}), 400
+
+    try:
+        res = scan_albums(target)
+        if not res.get("success"):
+            return jsonify(res), 400
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"error": f"探测合集失败: {e}", "albums": []}), 500
+
+
+@articles_bp.route("/import-album", methods=["POST"])
+def import_articles_by_album():
+    """按微信公众号合集链接（或合集内任意单篇链接）全量抓取合集文章并入库。
+
+    入参 JSON：{
+      urls: str | list[str]   # 一个或多个合集链接；若传的是单篇推文链接则自动探测其所属合集
+      fakeid?: str            # 可选：指定归入的公众号 fakeid；为空时按合集解析出的 __biz/昵称自动匹配或建档
+      account_name?: str      # 可选：公众号名称兜底
+    }
+    """
+    from backend.wechat_album import (
+        extract_wechat_urls,
+        is_album_url,
+        scan_albums,
+        fetch_album_articles,
+    )
+    from backend.article_importer import import_articles_data
+
+    data = request.get_json(silent=True) or {}
+    target_fakeid = str(data.get("fakeid") or "").strip()
+    account_name = str(data.get("account_name") or "").strip()
+    raw_urls = data.get("urls") or data.get("url") or data.get("target") or ""
+
+    urls = extract_wechat_urls(raw_urls)
+    if not urls:
+        return jsonify({"error": "请粘贴至少一条微信公众号合集链接或推文链接"}), 400
+
+    album_targets = []  # [{"url": ..., "title": ...}]
+    seen_album_urls = set()
+
+    for u in urls:
+        if is_album_url(u):
+            if u not in seen_album_urls:
+                seen_album_urls.add(u)
+                album_targets.append({"url": u, "title": ""})
+        else:
+            # 单篇链接：自动探测该文章挂载的合集
+            scanned = scan_albums(u)
+            for alb in (scanned.get("albums") or []):
+                au = alb.get("url") or ""
+                if au and au not in seen_album_urls:
+                    seen_album_urls.add(au)
+                    album_targets.append({"url": au, "title": alb.get("title") or ""})
+
+    if not album_targets:
+        return jsonify({"error": "未从链接中检测到任何公众号合集，请确认该文章已收录于合集或直接粘贴合集链接"}), 400
+
+    all_articles = []
+    parsed_albums = []
+    detected_biz = ""
+    detected_author = ""
+
+    for idx, t in enumerate(album_targets):
+        res_alb = fetch_album_articles(t["url"], album_title=t["title"])
+        if res_alb.get("biz") and not detected_biz:
+            detected_biz = res_alb["biz"]
+        if res_alb.get("author") and res_alb["author"] != "微信公众号" and not detected_author:
+            detected_author = res_alb["author"]
+        arts = res_alb.get("articles") or []
+        if arts:
+            all_articles.extend(arts)
+            parsed_albums.append({
+                "id": res_alb.get("album_id") or res_alb.get("title"),
+                "title": res_alb.get("title"),
+                "url": res_alb.get("url"),
+                "count": len(arts),
+            })
+        if idx < len(album_targets) - 1:
+            time.sleep(0.4)
+
+    if not all_articles:
+        return jsonify({"error": "未能从合集中解析出文章，请检查合集链接是否可在浏览器正常打开"}), 400
+
+    final_fakeid = target_fakeid or detected_biz
+    final_name = account_name or detected_author or "微信公众号"
+    import_res = import_articles_data(
+        articles=all_articles,
+        target_fakeid=final_fakeid,
+        account_name=final_name,
+    )
+    album_names = "、".join(f"《{a['title']}》({a['count']}篇)" for a in parsed_albums)
+    import_res["albums"] = parsed_albums
+    import_res["imported"] = len(all_articles)
+    import_res["message"] = (
+        f"已采集 {len(parsed_albums)} 个合集（{album_names}），"
+        f"并入「{import_res.get('nickname') or final_name}」文章库（共 {import_res.get('count')} 篇）"
+    )
+    return jsonify(import_res)
 
 
 @articles_bp.route("/list/<fakeid>", methods=["GET"])
@@ -1565,69 +1732,34 @@ def cancel_download(task_id):
 
 @articles_bp.route("/download-url", methods=["POST"])
 def download_by_url():
-    """通过 URL 下载单篇/多篇文章 (带智能正则提取与批量标准短链转换)"""
+    """通过 URL 下载单篇/多篇文章或微信合集（免登录可用，支持自定义导出格式与配图模式）"""
+    from backend.wechat_album import extract_wechat_urls, is_album_url, fetch_album_articles
+    from backend.article_importer import import_articles_data
+
     data = request.get_json() or {}
     raw_urls = data.get("urls", [])
     if isinstance(raw_urls, str):
         raw_urls = [u.strip() for u in raw_urls.split("\n") if u.strip()]
 
     if not raw_urls:
-        return jsonify({"error": "请输入文章 URL"}), 400
+        return jsonify({"error": "请输入文章或合集链接"}), 400
 
-    import re
-    extracted_urls = []
-    for item in raw_urls:
-        if not item or not isinstance(item, str):
-            continue
-        # 兼容用户直接粘贴带有前后缀文本、标题或标点符号的微信推文链接
-        found = re.findall(r'https?://(?:mp\.weixin\.qq\.com/s[^\s\'"<>]+|mp\.weixin\.qq\.com/[^\s\'"<>]+)', item)
-        if found:
-            for u in found:
-                u = re.sub(r'[\)\]\>，。]+$', '', u)
-                if u not in extracted_urls:
-                    extracted_urls.append(u)
-        elif item.startswith("http://") or item.startswith("https://"):
-            u = item.strip()
-            if u not in extracted_urls:
-                extracted_urls.append(u)
-
+    extracted_urls = extract_wechat_urls(raw_urls)
     if not extracted_urls:
-        return jsonify({"error": "未检测到有效的微信公众号文章链接"}), 400
+        return jsonify({"error": "未检测到有效的微信公众号文章或合集链接"}), 400
 
-    # 批量将长链接预解析为免风控的标准短链与 reviewId
-    url_info_map = {}
-    long_urls_to_resolve = [u for u in extracted_urls if "__biz=" in u]
-    if long_urls_to_resolve:
-        try:
-            from backend.account_pool import borrow_weread_session, get_weread_session
-            acc_id, vid, tok, h = borrow_weread_session()
-            s = get_weread_session()
-            res = s.post("https://i.weread.qq.com/mp/getreviewid", json={"urls": long_urls_to_resolve}, headers=h, timeout=8).json()
-            for r_item in res.get("reviewIds", []):
-                orig_u = r_item.get("url", "")
-                rid = r_item.get("reviewId", "")
-                if rid and "_" in rid:
-                    sid = normalize_wechat_short_id(rid.split("_")[-1])
-                    if len(sid) >= 15:
-                        url_info_map[orig_u] = {
-                            "short_url": f"https://mp.weixin.qq.com/s/{sid}",
-                            "review_id": rid,
-                        }
-        except Exception as e:
-            logger.debug(f"[download_by_url] 批量预解析短链异常: {e}")
+    formats = data.get("formats")
+    if isinstance(formats, list):
+        formats = [f for f in formats if f in ("md", "html", "txt", "pdf", "docx")]
+    else:
+        formats = None
 
-    articles = []
-    for i, raw_u in enumerate(extracted_urls):
-        mapped = url_info_map.get(raw_u, {})
-        short_u = mapped.get("short_url")
-        rid = mapped.get("review_id", "")
-        articles.append({
-            "title": f"article_{i+1}",
-            "link": short_u or raw_u,
-            "id": rid,
-            "aid": rid,
-            "original_url": raw_u,
-        })
+    image_mode = data.get("image_mode")
+    if image_mode not in ("thumbnail", "original", "none"):
+        image_mode = None
+
+    save_to_library = bool(data.get("save_to_library"))
+    has_album = any(is_album_url(u) for u in extracted_urls)
 
     _prune_old_tasks()
     task_id = f"url_{int(time.time())}_{uuid.uuid4().hex[:6]}"
@@ -1635,24 +1767,159 @@ def download_by_url():
     with _download_lock:
         _download_tasks[task_id] = {
             "status": "running",
-            "total": len(articles),
+            "total": len(extracted_urls),
             "completed": 0,
             "failed": 0,
-            "current": "",
+            "current": "正在解析合集链接…" if has_album else "正在准备下载任务…",
             "results": [],
+            "account_name": "url_download",
             "start_time": time.time(),
             "cancel_requested": False,
             "stop_reason": "",
         }
 
-    thread = threading.Thread(
-        target=_do_batch_download,
-        args=(task_id, articles, "url_download"),
-        daemon=True,
-    )
+    def _run_url_or_album_download():
+        articles = []
+        seen_links = set()
+        album_titles = []
+        detected_author = ""
+        detected_biz = ""
+        library_articles = []
+
+        try:
+            album_urls = [u for u in extracted_urls if is_album_url(u)]
+            single_urls = [u for u in extracted_urls if not is_album_url(u)]
+
+            # 1. 展开所有合集链接（跨合集去重合并）
+            for a_idx, a_url in enumerate(album_urls, 1):
+                with _download_lock:
+                    t = _download_tasks.get(task_id, {})
+                    if t.get("cancel_requested") or t.get("status") == "cancelling":
+                        t["status"] = "cancelled"
+                        t["end_time"] = time.time()
+                        return
+                    t["current"] = f"正在解析合集 {a_idx}/{len(album_urls)}…"
+
+                def _cb(msg):
+                    with _download_lock:
+                        if task_id in _download_tasks:
+                            _download_tasks[task_id]["current"] = msg
+
+                alb_res = fetch_album_articles(a_url, progress_cb=_cb)
+                if alb_res.get("title"):
+                    album_titles.append(alb_res["title"])
+                if alb_res.get("author") and alb_res["author"] != "微信公众号" and not detected_author:
+                    detected_author = alb_res["author"]
+                if alb_res.get("biz") and not detected_biz:
+                    detected_biz = alb_res["biz"]
+
+                for art in (alb_res.get("articles") or []):
+                    lk = art.get("link") or ""
+                    if lk and lk not in seen_links:
+                        seen_links.add(lk)
+                        articles.append(art)
+                        library_articles.append(art)
+
+                if a_idx < len(album_urls):
+                    time.sleep(0.4)
+
+            # 2. 处理普通单篇推文链接（有微信读书账号时尝试预解析短链，没有则直接走免登录链接）
+            if single_urls:
+                url_info_map = {}
+                long_urls_to_resolve = [u for u in single_urls if "__biz=" in u]
+                if long_urls_to_resolve:
+                    try:
+                        from backend.account_pool import borrow_weread_session, get_weread_session
+                        _, _, _, h = borrow_weread_session()
+                        s = get_weread_session()
+                        res = s.post("https://i.weread.qq.com/mp/getreviewid", json={"urls": long_urls_to_resolve}, headers=h, timeout=8).json()
+                        for r_item in res.get("reviewIds", []):
+                            orig_u = r_item.get("url", "")
+                            rid = r_item.get("reviewId", "")
+                            if rid and "_" in rid:
+                                sid = normalize_wechat_short_id(rid.split("_")[-1])
+                                if len(sid) >= 15:
+                                    url_info_map[orig_u] = {
+                                        "short_url": f"https://mp.weixin.qq.com/s/{sid}",
+                                        "review_id": rid,
+                                    }
+                    except Exception as e:
+                        logger.debug(f"[download_by_url] 批量预解析短链跳过: {e}")
+
+                for i, raw_u in enumerate(single_urls):
+                    mapped = url_info_map.get(raw_u, {})
+                    short_u = mapped.get("short_url")
+                    rid = mapped.get("review_id", "")
+                    lk = short_u or raw_u
+                    if lk not in seen_links:
+                        seen_links.add(lk)
+                        articles.append({
+                            "title": f"article_{i+1}",
+                            "link": lk,
+                            "id": rid,
+                            "aid": rid,
+                            "original_url": raw_u,
+                        })
+
+            if not articles:
+                with _download_lock:
+                    t = _download_tasks[task_id]
+                    t["status"] = "failed"
+                    t["current"] = "未能从链接中解析出任何文章，请检查链接是否有效"
+                    t["stop_reason"] = t["current"]
+                    t["end_time"] = time.time()
+                return
+
+            # 可选：同步把合集文章并入公众号本地文章库（便于合集筛选与管理）
+            if save_to_library and library_articles:
+                try:
+                    import_articles_data(
+                        articles=library_articles,
+                        target_fakeid=detected_biz,
+                        account_name=detected_author or "微信公众号",
+                    )
+                except Exception as e:
+                    logger.debug("[download_by_url] 同步入库失败（不影响下载）: %s", e)
+
+            # 决定归档目录名：单合集用「公众号_合集名」或「合集名」，否则用公众号名或 url_download
+            if len(album_titles) == 1:
+                account_label = f"{detected_author}_{album_titles[0]}" if detected_author else album_titles[0]
+            elif len(album_titles) > 1:
+                account_label = f"{detected_author}_合集导出" if detected_author else f"{album_titles[0]}等{len(album_titles)}个合集"
+            elif detected_author:
+                account_label = detected_author
+            else:
+                account_label = "url_download"
+
+            with _download_lock:
+                _download_tasks[task_id]["total"] = len(articles)
+                _download_tasks[task_id]["account_name"] = account_label
+                _download_tasks[task_id]["current"] = f"已解析 {len(articles)} 篇文章，开始下载…"
+
+            _do_batch_download(
+                task_id,
+                articles,
+                account_label,
+                formats=set(formats) if formats else None,
+                image_mode=image_mode,
+            )
+        except Exception as e:
+            with _download_lock:
+                t = _download_tasks.get(task_id)
+                if t:
+                    t["status"] = "failed"
+                    t["current"] = f"解析链接失败: {e}"
+                    t["stop_reason"] = str(e)
+                    t["end_time"] = time.time()
+
+    thread = threading.Thread(target=_run_url_or_album_download, daemon=True)
     thread.start()
 
-    return jsonify({"task_id": task_id, "message": f"已启动下载任务，共 {len(articles)} 篇"})
+    return jsonify({
+        "task_id": task_id,
+        "has_album": has_album,
+        "message": "已启动合集解析与下载任务" if has_album else f"已启动下载任务，共 {len(extracted_urls)} 条链接",
+    })
 
 
 @articles_bp.route("/download-progress/<task_id>", methods=["GET"])
@@ -1966,7 +2233,7 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
     out_dir = download_dir / safe_account
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    history = load_json(DOWNLOAD_HISTORY_FILE, [])
+    new_history_entries = []
 
     try:
         for i, article in enumerate(articles):
@@ -1977,7 +2244,7 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                     task["current"] = ""
                     task["end_time"] = time.time()
                     task["stop_reason"] = task.get("stop_reason") or "用户请求停止"
-                    save_json(DOWNLOAD_HISTORY_FILE, history)
+                    _append_history_locked(new_history_entries)
                     return
 
             link = article.get("link", "")
@@ -2043,8 +2310,8 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                     })
 
             real_account = result.get("author") or (account_name if account_name != "url_download" else "链接下载")
-            # 记录到下载历史
-            history.append({
+            # 记录到下载历史（任务结束/中止时在 _history_lock 下合并写入，避免并发互相覆盖）
+            new_history_entries.append({
                 "title": title,
                 "link": article.get("original_url") or link,
                 "account": real_account,
@@ -2063,10 +2330,10 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                 import random
                 time.sleep(max(1.0, delay) + random.uniform(0.3, 1.2))
 
-        # 保存历史
-        save_json(DOWNLOAD_HISTORY_FILE, history)
+        # 线程安全追加保存历史
+        _append_history_locked(new_history_entries)
 
-        # ── 合集导出（模板移植自 E:\Tools\Web\下载各个平台）──
+        # ── 合集导出（离线多格式合并模板）──
         # 把本次成功下载的逐篇目录合并导出为合集文件：
         # Markdown（合集头+目录）/ HTML（侧边栏离线电子书）/ Word（出版级排版）/
         # PDF（A4 打印版）/ 纯文本，格式跟随本次导出面板的选择。
@@ -2147,7 +2414,7 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
             task["end_time"] = time.time()
     except Exception as e:
         print(f"[_do_batch_download] 异常: {e}", flush=True)
-        save_json(DOWNLOAD_HISTORY_FILE, history)
+        _append_history_locked(new_history_entries)
         with _download_lock:
             task = _download_tasks.get(task_id, {})
             task["status"] = "failed"
@@ -2531,8 +2798,10 @@ def _locate_zip_target(account: str, sub: str = ""):
     acc_dir = download_dir / safe_acc
 
     # 文件夹按"仅日期"命名，同一天多次导出会复用同名文件夹，
-    # 所以取修改时间最新的那个，保证打包的就是本次刚生成的内容
-    folders = [p for p in acc_dir.glob(f"【{safe_acc}】文章合集_*") if p.is_dir()] if acc_dir.is_dir() else []
+    # 所以取修改时间最新的那个，保证打包的就是本次刚生成的内容。
+    # 不用 glob（防账号名含 [ ] 等通配符导致匹配失败），改用 startswith 精确匹配。
+    prefix = f"【{safe_acc}】文章合集_"
+    folders = [p for p in acc_dir.iterdir() if p.is_dir() and p.name.startswith(prefix)] if acc_dir.is_dir() else []
     if not folders:
         return None, None, None, ("尚未找到该公众号的导出文件夹", 404)
     export_folder = max(folders, key=lambda p: p.stat().st_mtime).resolve()

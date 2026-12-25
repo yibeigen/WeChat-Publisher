@@ -72,7 +72,7 @@
             if (typeof Modal === "undefined" || !Modal.open) {
                 const code = window.prompt("请输入软件授权密钥（关注微信公众号【艺杯羹】回复【文章】免费获取）：");
                 if (this.activate(code)) {
-                    if (typeof showToast === "function") showToast("🎉 授权激活成功！", "success");
+                    if (typeof showToast === "function") showToast("授权激活成功", "success");
                     if (typeof onSuccess === "function") onSuccess();
                 } else if (code !== null) {
                     if (typeof showToast === "function") showToast("密钥不正确，请重新获取", "error");
@@ -81,7 +81,7 @@
             }
 
             const isAlready = this.isActivated();
-            const title = isAlready ? "✨ 软件授权状态" : "🔑 软件授权激活";
+            const title = isAlready ? "软件授权状态" : "软件授权激活";
 
             const content = isAlready ? `
                 <div style="text-align:center;padding:12px 8px 6px;">
@@ -164,7 +164,7 @@
                         if (val === VALID_LICENSE_CODE) {
                             this.activate(val);
                             if (typeof showToast === "function") {
-                                showToast("🎉 恭喜！软件授权激活成功，全部功能已解锁", "success");
+                                showToast("授权激活成功，全部功能已解锁", "success");
                             }
                             Modal.close();
                             if (typeof onSuccess === "function") {
@@ -206,13 +206,13 @@
             if (!btn || !text) return;
 
             if (this.isActivated()) {
-                if (icon) icon.textContent = "✨";
+                if (icon) icon.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
                 text.textContent = "已激活";
                 btn.style.color = "var(--archive-success, #10b981)";
                 btn.style.borderColor = "rgba(16,185,129,0.4)";
                 btn.title = "软件已激活永久授权（点击查看详情）";
             } else {
-                if (icon) icon.textContent = "🔑";
+                if (icon) icon.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>`;
                 text.textContent = "软件激活";
                 btn.style.color = "var(--archive-accent, #2563eb)";
                 btn.style.borderColor = "rgba(37,99,235,0.4)";

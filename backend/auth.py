@@ -123,6 +123,7 @@ def exchange_weread_token(auth_code: str, device_profile: dict = None) -> dict:
 
     url = 'https://i.weread.qq.com/login'
     s = get_weread_session()
+    s.cookies.clear()  # 换票前清空线程 CookieJar，防止带上旧账号残留 Cookie
     headers = {**APP_HEADERS, "User-Agent": ua}
     resp = s.post(url, json=payload, headers=headers, timeout=12)
     res = resp.json()
@@ -227,7 +228,14 @@ def _background_poll_login(uuid_val: str, device_profile: dict):
 def get_status():
     """获取登录状态（当前可用微信读书账号）"""
     accounts = account_pool.list_accounts()
-    active_acc = next((a for a in accounts if a["status"] == "active"), None)
+    # 与 account_pool.acquire() 使用完全一致的调度排序，确保顶栏展示的账号就是实际将要使用的账号
+    active_list = [a for a in accounts if a.get("status") == "active"]
+    active_list.sort(key=lambda a: (
+        int(a.get("rate_limit_hits", 0) or 0),
+        int(a.get("failures", 0) or 0),
+        float(a.get("last_used", 0) or 0),
+    ))
+    active_acc = active_list[0] if active_list else None
 
     if not active_acc:
         if accounts:

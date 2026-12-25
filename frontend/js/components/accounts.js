@@ -16,40 +16,41 @@
         if (!container) container = document.getElementById("page-container");
 
         container.innerHTML = `
-            <!-- 板块一：公众号建档与本地归档（已移除 MMTLS 直连入口） -->
-            <div class="archive-section-card" style="border:1px solid rgba(16,185,129,0.3);background:var(--archive-card-bg);">
-                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-                    <div style="display:flex;align-items:center;gap:8px;">
-                        <h2 class="archive-section-title" style="margin:0;">公众号建档与全量归档</h2>
+            <!-- 板块一：添加公众号建档（聚焦单一主路径，去除冗余历史导入入口） -->
+            <div class="archive-section-card">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+                    <div>
+                        <h2 class="archive-section-title">公众号档案库</h2>
+                        <p class="archive-section-subtitle" style="margin-bottom:0;">
+                            粘贴目标公众号任意一篇文章链接，自动识别官方头像与唯一标识建档；纯本地离线管理。
+                        </p>
                     </div>
+                    <a href="#link-download" class="archive-btn archive-btn-soft-accent archive-btn-sm" style="align-self:center;">
+                        免建档直出单篇 / 合集 →
+                    </a>
                 </div>
-                <p class="archive-section-subtitle" style="margin-bottom:14px;">
-                    粘贴公众号文章链接一键建档，或导入全量文章数据包；无损采集全部历史文章与阅读点赞数。<b>100% 纯本地离线。</b>
-                </p>
-                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">
-                    <button id="wechat-import-btn" class="archive-btn archive-btn-primary">导入数据包 (Excel / JSON)</button>
+
+                <!-- 主输入指令栏 -->
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                    <input type="text" id="direct-acc-name" class="archive-input" placeholder="粘贴该公众号任意一篇文章链接（推荐 · 自动提取头像与 ID），或输入公众号名称" style="min-width:280px;flex:1;">
+                    <input type="text" id="direct-acc-id" class="archive-input" placeholder="微信号 / fakeid（选填）" style="flex:0 0 185px;min-width:150px;">
+                    <button id="direct-acc-btn" class="archive-btn archive-btn-accent" style="padding:0 20px;">解析并建档</button>
                 </div>
-                
-                <!-- 手动登记或推文链接识别 -->
-                <div style="background:var(--archive-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius-sm);padding:12px 14px;margin-top:10px;">
-                    <div style="font-size:13px;font-weight:700;color:var(--archive-text);margin-bottom:6px;">精准识别与建档：</div>
-                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                        <input type="text" id="direct-acc-name" class="archive-input archive-input-sm" placeholder="粘贴该公众号任意一篇文章链接（推荐·自动提取官方ID与头像）/ 或输入公众号名称" style="min-width:320px;flex:1;">
-                        <input type="text" id="direct-acc-id" class="archive-input archive-input-sm" placeholder="（选填）微信号 / fakeid" style="min-width:140px;">
-                        <button id="direct-acc-btn" class="archive-btn archive-btn-primary archive-btn-sm">解析并建立档案</button>
-                    </div>
-                    <div style="font-size:12px;line-height:1.6;color:var(--archive-text-secondary);margin-top:6px;">
-                        [说明] 微信官方底层通信仅认唯一 <code>__biz (fakeid)</code>。粘贴文章链接可自动解析真实 ID 与官方头像；输入公众号名称可建立本地归档档案，建档后可回到「文章下载」页用微信读书通道同步文章。
-                    </div>
-                    <!-- 原位硬朗战术状态反馈区（代替遮挡屏幕顶部的浮窗弹条） -->
-                    <div id="direct-acc-status" style="display:none;"></div>
+                <div style="font-size:12px;line-height:1.6;color:var(--archive-text-muted);margin-top:8px;">
+                    微信底层接口以 <code>__biz</code> 识别公众号：贴任意推文链接可精准解析真实 ID；建档后点击卡片「查看文章」即可用微信读书通道同步历史推文或按合集采集。
                 </div>
+                <div id="direct-acc-status" style="display:none;"></div>
             </div>
 
-            <!-- 板块二：已归档 / 已收藏的公众号列表 -->
+            <!-- 板块二：已归档 / 已收藏的公众号画廊 -->
             <div class="archive-section-card">
-                <h2 class="archive-section-title">已归档与收藏的公众号</h2>
-                <p class="archive-section-subtitle">点击「查看文章」进入批量导出与出版，点击「RSS」复制订阅链接</p>
+                <div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+                    <div>
+                        <h2 class="archive-section-title" style="margin-bottom:4px;">已收藏的公众号</h2>
+                        <p class="archive-section-subtitle" style="margin-bottom:0;">点击「查看文章」进入同步、合集筛选与多格式出版导出</p>
+                    </div>
+                    <span id="accounts-total-pill" style="font-size:12px;font-weight:600;color:var(--archive-text-secondary);background:var(--archive-surface-subtle);padding:4px 11px;border-radius:999px;border:1px solid var(--archive-border);"></span>
+                </div>
                 <div id="account-list" class="archive-account-grid"></div>
             </div>
         `;
@@ -352,8 +353,12 @@
             }
 
             container.innerHTML = "";
-            data.accounts.forEach(function (account) {
-                container.appendChild(createAccountCard(account));
+            const totalPill = document.getElementById("accounts-total-pill");
+            if (totalPill) totalPill.textContent = `共 ${data.accounts.length} 个公众号`;
+            data.accounts.forEach(function (account, idx) {
+                const card = createAccountCard(account);
+                card.style.animationDelay = `${Math.min(idx * 30, 240)}ms`;
+                container.appendChild(card);
             });
         } catch (err) {
             console.error("加载公众号列表失败:", err);
@@ -377,19 +382,29 @@
 
         // 后端使用 round_head_img 字段保存公众号头像
         const logo = account.round_head_img || account.image || DEFAULT_LOGO;
-        const isImported = account.fakeid && (String(account.fakeid).startsWith("IMP_") || account.is_imported);
+        const subText = (account.signature && !account.signature.includes("从外部历史文章"))
+            ? account.signature
+            : "已建立本地档案";
 
         card.innerHTML = `
-            <img src="${logo}" alt="${escapeHtml(account.nickname)}" onerror="this.src='${DEFAULT_LOGO}'">
-            <div class="archive-account-meta">
-                <p class="archive-account-item-title" title="${escapeHtml(account.nickname)}">${escapeHtml(account.nickname)}</p>
-                <p class="archive-account-item-desc"><span style="color:var(--archive-success,#10b981);font-weight:600;font-family:ui-monospace,monospace;">[全量归档]</span></p>
+            <div class="archive-account-item-head">
+                <img src="${logo}" alt="${escapeHtml(account.nickname)}" onerror="this.src='${DEFAULT_LOGO}'">
+                <div class="archive-account-meta">
+                    <p class="archive-account-item-title" title="${escapeHtml(account.nickname)}">${escapeHtml(account.nickname)}</p>
+                    <p class="archive-account-item-desc" title="${escapeHtml(subText)}">
+                        <span class="archive-status-dot"></span>
+                        <span style="overflow:hidden;text-overflow:ellipsis;">${escapeHtml(subText)}</span>
+                    </p>
+                </div>
             </div>
             <div class="archive-account-actions">
-                <button class="archive-btn archive-btn-primary archive-btn-sm btn-view-articles">查看文章</button>
-                <button class="archive-btn archive-btn-secondary archive-btn-sm btn-import-articles">导入</button>
-                <button class="archive-btn archive-btn-secondary archive-btn-sm btn-copy-rss">RSS</button>
-                <button class="archive-btn archive-btn-secondary archive-btn-sm btn-delete-account">删除</button>
+                <button class="archive-btn archive-btn-primary archive-btn-sm btn-primary-grow btn-view-articles">查看文章 →</button>
+                <button class="archive-icon-action btn-copy-rss" title="复制 RSS 订阅链接">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+                </button>
+                <button class="archive-icon-action danger btn-delete-account" title="删除公众号">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                </button>
             </div>
         `;
 

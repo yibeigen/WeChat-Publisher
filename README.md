@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/Windows-v1.0.3%20安装版%20%2F%20绿色版-07c160?style=flat-square" alt="Release"></a>
-  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/macOS-v1.0.3%20Apple%20Silicon%20%2F%20Intel-09090b?style=flat-square&logo=apple&logoColor=white" alt="macOS Release"></a>
+  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/Windows-v1.0.5%20安装版%20%2F%20绿色版-07c160?style=flat-square" alt="Release"></a>
+  <a href="https://github.com/yibeigen/WeChat-Publisher/releases"><img src="https://img.shields.io/badge/macOS-v1.0.5%20Apple%20Silicon%20%2F%20Intel-09090b?style=flat-square&logo=apple&logoColor=white" alt="macOS Release"></a>
   <a href="#-项目初衷与开源规划"><img src="https://img.shields.io/badge/开源-2026.12.04-07c160?style=flat-square&logo=github&logoColor=white" alt="Open Source"></a>
   <a href="#-作者与社区交流"><img src="https://img.shields.io/badge/WeChat-官方交流群-07c160?style=flat-square&logo=wechat&logoColor=white" alt="WeChat Group"></a>
   <a href="https://github.com/yibeigen/WeChat-Publisher/blob/master/LICENSE"><img src="https://img.shields.io/badge/License-MIT-09090b?style=flat-square" alt="License"></a>
@@ -34,6 +34,15 @@
 
 ## 🆕 更新日志
 
+### v1.0.5（2026-12-25）
+
+- **新增：按微信公众号合集下载与筛选（Issue #4）** —— 支持免登录探测并全量分页拉取合集文章，在「文章下载」页支持按合集采集、按合集筛选与合集标签展示。
+- **新增：独立「链接下载」页面** —— 支持直接粘贴单篇推文链接或合集链接免登录导出；单篇模式明确区分「直接导出当前单篇」与「先探测所属合集，勾选后再导出」。
+- **修复：仅勾选 Word（.docx）导出失败** —— 修复 `docx_engine.py` 单元格边距设置崩溃与非法 XML 控制字符导致的导出失败问题。
+- **修复：合集长链导出重复下载第 1 篇** —— 统一以 `__biz + mid + idx` / 短链 ID 作为文章唯一标识，避免多篇长链命中同一份本地缓存；同时保留 `chksm` 参数解决 `wappoc_appmsgcaptcha` 验证码拦截。
+- **修复：排版、多格式导出与稳定性** —— 对齐微信官方 677px 居中阅读版式，修复 HTML/PDF 图片右偏溢出与 Markdown `[原文链接]` 异常；修复切换标签页导致导出任务中断、并发写历史覆盖、切换微信读书账号时的 Cookie 串号与暗黑模式弹窗白字问题。
+- **优化：全新出版级工作台 UI 与更新提醒** —— 精简冗余「导入数据包」入口，统一使用极简线性 SVG 图标与圆形公众号头像；提醒弹窗改为顶部居中更醒目；启动时自动检测 GitHub 新版本并弹窗提醒（支持「跳过此版本」）。
+
 ### v1.0.3（2026-12-13）
 
 - **修复：导出顺序与页面排序不一致** —— 此前批量导出/导出链接始终按"从新到旧"输出；现在严格跟随页面当前排序（从新到旧 / 从旧到新 / 按阅读量 / 按点赞量），合集文档与 Excel 清单同序。
@@ -52,13 +61,13 @@
 
 **Windows 版**
 
-- **安装版（推荐）**：下载 `WeChat-Publisher-Setup-v1.0.4.exe`，双击按向导安装即可，自动创建开始菜单/桌面快捷方式；**升级版本直接双击新安装包覆盖安装**，文章数据与配置自动保留，支持一键卸载。
-- **免安装绿色版**：下载 `WeChat-Publisher-Windows-v1.0.4.zip`，解压后双击 `WeChat-Publisher.exe` 或 `双击启动.bat`；升级时将新压缩包解压覆盖到原目录即可（`data/` 数据文件夹请勿删除）。
+- **安装版（推荐）**：下载 `WeChat-Publisher-Setup-v1.0.5.exe`，双击按向导安装即可，自动创建开始菜单/桌面快捷方式；**升级版本直接双击新安装包覆盖安装**，文章数据与配置自动保留，支持一键卸载。
+- **免安装绿色版**：下载 `WeChat-Publisher-Windows-v1.0.5.zip`，解压后双击 `WeChat-Publisher.exe` 或 `双击启动.bat`；升级时将新压缩包解压覆盖到原目录即可（`data/` 数据文件夹请勿删除）。
 
 **macOS 版（macOS 11.0 及以上）**
 
-- **Apple Silicon（M1/M2/M3/M4）**：下载 `WeChat-Publisher-macOS-Lite-arm64-v1.0.4.dmg`
-- **Intel 芯片**：下载 `WeChat-Publisher-macOS-Lite-x86_64-v1.0.4.dmg`
+- **Apple Silicon（M1/M2/M3/M4）**：下载 `WeChat-Publisher-macOS-Lite-arm64-v1.0.5.dmg`
+- **Intel 芯片**：下载 `WeChat-Publisher-macOS-Lite-x86_64-v1.0.5.dmg`
 - 同目录另附同名 `.zip` 压缩包，解压后可直接得到 `WeChat-Publisher.app`。
 
 安装方式：打开 dmg，把 `WeChat-Publisher.app` 拖入「应用程序」文件夹即可。由于安装包未使用 Apple 开发者证书签名，**首次启动请按住 Control 点击图标 → 选择「打开」→ 再点一次「打开」**；若仍被系统拦截，可在终端执行一次：

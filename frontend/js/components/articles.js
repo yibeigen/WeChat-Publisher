@@ -35,6 +35,7 @@
     let loadAbortFlag = false;    // 用户切换账号时中断加载循环
     let loadInterrupted = false;  // 上次全量加载是否因限频/网络中断（决定按钮是"继续"还是"重来"）
     let sortOldestFirst = false;  // 排序方向（默认从新到旧）
+    let selectedAlbumId = "";     // 当前合集筛选（""=全部文章 / "__none__"=未归入合集 / 具体合集 id）
     let exportTimer = null;       // 导出任务轮询定时器
     let currentTaskId = null;     // 当前导出任务 id（停止按钮用）
     // 通道模式：2026-10-21 起 MMTLS 原生直连已下线，固定使用微信读书通道（weread）。
@@ -62,9 +63,30 @@
             .replace(/'/g, "&#039;");
     }
 
-    // 链接归一化：去掉查询参数再比较，避免同一篇文章因尾参不同被判为"未下载"
+    // 链接归一化：生成文章唯一标识（兼容短链 /s/<id> 与长链 /s?__biz=...&mid=...&idx=...）
+    // 绝不能只用 split("?")[0]，否则合集导入的所有长链都会坍缩成同一个 /s！
     function normalizeLink(link) {
-        return String(link || "").split("?")[0];
+        const s = String(link || "").trim();
+        if (!s) return "";
+        const sMatch = s.match(/\/s\/([^/?#]+)/i);
+        if (sMatch && sMatch[1]) {
+            return "s:" + sMatch[1].replace(/~/g, "_");
+        }
+        if (s.includes("__biz=") && s.includes("mid=")) {
+            try {
+                const u = new URL(s.startsWith("http") ? s : "https://" + s);
+                const biz = u.searchParams.get("__biz") || "";
+                const mid = u.searchParams.get("mid") || "";
+                const idx = u.searchParams.get("idx") || "1";
+                if (biz && mid) return `l:${biz}:${mid}:${idx}`;
+            } catch (e) {
+                const bm = s.match(/[?&]__biz=([^&#]+)/);
+                const mm = s.match(/[?&]mid=([^&#]+)/);
+                const im = s.match(/[?&]idx=([^&#]+)/);
+                if (bm && mm) return `l:${bm[1]}:${mm[1]}:${im ? im[1] : "1"}`;
+            }
+        }
+        return s.split("?")[0].split("#")[0];
     }
 
     function formatTime(ts) {
@@ -170,84 +192,89 @@
         const { params } = getHashParams();
 
         container.innerHTML = `
-            <!-- 采集通道：已移除 MMTLS 直连，仅保留微信读书通道 -->
-            <div class="archive-section-card" style="padding:12px 18px;margin-bottom:14px;background:var(--archive-card-bg);border:1px solid var(--archive-border);border-radius:var(--archive-radius);">
+            <!-- 顶部账号指令栏：选号 + 同步 + 合集采集，右侧轻量展示微信读书态 -->
+            <div class="archive-section-card" style="padding:18px 22px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
-                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <span style="font-weight:700;font-size:13px;letter-spacing:0.02em;color:var(--archive-text);">采集通道</span>
-                        <span style="padding:3px 10px;border-radius:2px;font-size:12px;background:var(--archive-bg);border:1px solid var(--archive-border);color:var(--archive-success,#10b981);font-weight:600;">● 微信读书通道</span>
-                        <span style="font-size:12.5px;color:var(--archive-text-secondary);">扫码登录后即可同步 · 100% 纯本地离线</span>
-                    </div>
-                    <div id="channel-badge-info" style="display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap;">
-                        <!-- 本次来源徽章：默认隐藏，拿到真实来源后由 updateActualChannelPill 显示 -->
-                        <span id="actual-channel-pill" style="display:none;padding:2px 8px;border-radius:2px;font-size:11.5px;background:var(--archive-bg);border:1px solid var(--archive-border);color:var(--archive-text-secondary);"></span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="archive-section-card">
-                <div class="archive-form-row" style="align-items:center;flex-wrap:wrap;gap:8px;">
-                    <select id="account-select" class="archive-input" style="min-width:240px;">
-                        <option value="">加载公众号列表中…</option>
-                    </select>
-                    <button id="load-all-btn" class="archive-btn archive-btn-primary" style="font-weight:700;">同步最新推文</button>
-                    <button id="import-articles-btn" class="archive-btn archive-btn-secondary">导入数据包</button>
-                    <!-- 微信读书登录入口：常显按钮（未登录=扫码登录 / 已登录=切换账号），点击拉起扫码弹窗 -->
-                    <span id="weread-status-pill" style="padding:3px 10px;border-radius:2px;font-size:12px;display:inline-flex;align-items:center;gap:5px;background:var(--archive-bg);border:1px solid var(--archive-border);">检查微信读书登录态…</span>
-                    <button id="weread-login-btn" class="archive-btn archive-btn-secondary" style="font-weight:600;">扫码登录微信读书</button>
-                    <!-- 退出登录：把当前账号从账号池移除，回到未登录状态 -->
-                    <button id="weread-logout-btn" class="archive-btn archive-btn-secondary" style="display:none;">退出登录</button>
-                </div>
-                <div id="account-info-bar" style="display:none;align-items:center;gap:12px;margin-top:14px;">
-                    <img id="account-avatar" src="" alt="" style="width:40px;height:40px;border-radius:4px;object-fit:cover;border:1px solid var(--archive-border);" onerror="this.style.display='none'">
-                    <div>
-                        <div id="account-name" style="font-weight:700;font-size:15px;"></div>
-                        <div id="account-fakeid" style="font-size:12px;color:var(--archive-text-secondary);font-family:ui-monospace,monospace;"></div>
-                    </div>
-                </div>
-                <p style="margin:10px 0 0;font-size:12px;color:var(--archive-text-secondary);">
-                    <b>微信读书通道</b>：微信读书里能看到的文章都能采集到。首次使用请点「扫码登录微信读书」，登录后账号池可自动轮换，无需重复扫码。
-                </p>
-            </div>
-
-            <div class="archive-section-card">
-                <div class="archive-toolbar" style="flex-wrap:wrap;gap:10px;">
-                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <span id="count-badge" style="padding:5px 12px;border-radius:8px;font-size:13px;background:var(--archive-bg);border:1px solid var(--archive-border);color:var(--archive-text-secondary);">历史文章：<b id="count-num" style="color:var(--archive-text);">0</b> 篇</span>
-                        <!-- 加载状态条：明确告知"是否已加载完所有文章" -->
-                        <span id="load-status" style="font-size:12.5px;font-weight:600;"></span>
-                        <button id="select-all-btn" class="archive-btn archive-btn-secondary archive-btn-sm">全选</button>
-                        <button id="deselect-all-btn" class="archive-btn archive-btn-secondary archive-btn-sm">取消</button>
-                        <button id="invert-select-btn" class="archive-btn archive-btn-secondary archive-btn-sm">反选</button>
-                        <!-- 排序下拉：支持发布时间与阅读/点赞热度排序 -->
-                        <select id="sort-order-select" class="archive-input archive-input-sm" title="选择文章排列顺序">
-                            <option value="newest">排序：从新到旧</option>
-                            <option value="oldest">排序：从旧到新</option>
-                            <option value="reads">排序：按阅读量降序</option>
-                            <option value="likes">排序：按点赞量降序</option>
+                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1;min-width:280px;">
+                        <select id="account-select" class="archive-input" style="max-width:280px;min-width:210px;height:38px;">
+                            <option value="">加载公众号列表中…</option>
                         </select>
-                        <input type="text" id="article-keyword" class="archive-input archive-input-sm" placeholder="搜索文章标题（本地即时过滤）" style="min-width:190px;">
+                        <button id="load-all-btn" class="archive-btn archive-btn-primary">同步最新推文</button>
+                        <button id="import-album-btn" class="archive-btn archive-btn-soft-accent" title="粘贴微信公众号合集链接或合集内任意一篇文章链接，免登录全量采集并按合集归类">按合集采集</button>
                     </div>
-                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                        <span style="font-size:13px;color:var(--archive-text-secondary);">导出格式：</span>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span id="actual-channel-pill" style="display:none;padding:3px 9px;border-radius:999px;font-size:11.5px;background:var(--archive-surface-subtle);border:1px solid var(--archive-border);color:var(--archive-text-secondary);"></span>
+                        <span id="weread-status-pill" style="padding:4px 10px;border-radius:999px;font-size:12px;display:inline-flex;align-items:center;gap:5px;background:var(--archive-surface-subtle);border:1px solid var(--archive-border);color:var(--archive-text-secondary);">检查登录态…</span>
+                        <button id="weread-login-btn" class="archive-btn archive-btn-ghost archive-btn-sm">扫码登录</button>
+                        <button id="weread-logout-btn" class="archive-btn archive-btn-ghost archive-btn-sm" style="display:none;color:var(--archive-text-muted);">退出</button>
+                    </div>
+                </div>
+                <div id="account-info-bar" style="display:none;align-items:center;gap:12px;margin-top:14px;padding-top:14px;border-top:1px solid var(--archive-border);">
+                    <img id="account-avatar" src="" alt="" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:1px solid var(--archive-border-strong);background:#ffffff;" onerror="this.style.display='none'">
+                    <div style="min-width:0;">
+                        <div id="account-name" style="font-weight:700;font-size:14.5px;color:var(--archive-text);"></div>
+                        <div id="account-fakeid" style="font-size:11.5px;color:var(--archive-text-muted);font-family:ui-monospace,monospace;"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 主工作台卡片：筛选栏 + 导出操作坞 + 文章列表 -->
+            <div class="archive-section-card" style="padding:20px 22px;">
+                <!-- 第一层：筛选、选择与搜索 -->
+                <div class="art-filter-bar">
+                    <div class="art-bar-group">
+                        <span id="count-badge" class="art-count-pill">历史文章 <b id="count-num">0</b> 篇</span>
+                        <div class="art-select-seg">
+                            <button id="select-all-btn" class="art-seg-btn">全选</button>
+                            <button id="invert-select-btn" class="art-seg-btn">反选</button>
+                            <button id="deselect-all-btn" class="art-seg-btn">清空</button>
+                        </div>
+                        <span id="load-status" style="font-size:12px;font-weight:600;"></span>
+                    </div>
+                    <div class="art-bar-group">
+                        <select id="album-filter-select" class="archive-input archive-input-sm" style="max-width:200px;" title="按微信公众号合集筛选文章（点「按合集采集」可补充合集分类）">
+                            <option value="">合集筛选：全部文章</option>
+                        </select>
+                        <select id="sort-order-select" class="archive-input archive-input-sm" title="选择文章排列顺序">
+                            <option value="newest">从新到旧</option>
+                            <option value="oldest">从旧到新</option>
+                            <option value="reads">按阅读量</option>
+                            <option value="likes">按点赞量</option>
+                        </select>
+                        <input type="text" id="article-keyword" class="archive-input archive-input-sm" placeholder="搜索文章标题…" style="width:190px;">
+                    </div>
+                </div>
+
+                <!-- 第二层：导出格式与操作坞（柔和底色托盘，主次分明） -->
+                <div class="art-export-dock">
+                    <div class="art-bar-group">
+                        <span style="font-size:12.5px;font-weight:600;color:var(--archive-text-secondary);">导出格式</span>
                         <div id="format-chips" style="display:flex;gap:6px;flex-wrap:wrap;">
                             <span class="fmt-chip active" data-fmt="md">Markdown</span>
-                            <span class="fmt-chip" data-fmt="html">HTML</span>
-                            <span class="fmt-chip" data-fmt="txt">纯文本</span>
                             <span class="fmt-chip" data-fmt="docx">Word</span>
+                            <span class="fmt-chip" data-fmt="html">HTML</span>
                             <span class="fmt-chip" data-fmt="pdf">PDF</span>
+                            <span class="fmt-chip" data-fmt="txt">纯文本</span>
                         </div>
-                        <select id="image-mode" class="archive-input archive-input-sm" title="缩略图=下载后压缩体积小；原图=保留原始画质；无图=纯文字导出最快">
-                            <option value="thumbnail">缩略图</option>
-                            <option value="original">原图</option>
-                            <option value="none">无图</option>
+                        <select id="image-mode" class="archive-input archive-input-sm" style="background:var(--archive-card-bg);" title="缩略图=体积小速度快；原图=保留原始画质；无图=纯文字最快">
+                            <option value="thumbnail">配图：缩略图</option>
+                            <option value="original">配图：原图</option>
+                            <option value="none">配图：无图</option>
                         </select>
-                        <button id="export-selected-btn" class="archive-btn archive-btn-primary archive-btn-sm" disabled>批量导出</button>
-                        <button id="export-links-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="导出所选或当前全部文章的微信推文链接（支持复制与下载 TXT）">导出链接</button>
-                        <button id="export-title-links-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="导出所选或当前全部文章的标题与对应链接（支持复制与下载 TXT）">导出标题+链接</button>
-                        <button id="export-data-btn" class="archive-btn archive-btn-secondary archive-btn-sm" title="按时间范围（如近一年）导出文章数据表 Excel/CSV，也可一键导出该范围内的文章全文">导出数据</button>
+                    </div>
+                    <div class="art-bar-group">
+                        <button id="export-selected-btn" class="archive-btn archive-btn-accent archive-btn-sm" disabled>批量导出</button>
+                        <div class="archive-dropdown" id="more-export-dropdown">
+                            <button type="button" id="more-export-toggle" class="archive-btn archive-btn-secondary archive-btn-sm">更多导出 ▾</button>
+                            <div class="archive-dropdown-menu">
+                                <button type="button" id="export-links-btn" class="archive-dropdown-item">导出文章链接 (TXT)</button>
+                                <button type="button" id="export-title-links-btn" class="archive-dropdown-item">导出标题 + 链接 (TXT)</button>
+                                <button type="button" id="export-data-btn" class="archive-dropdown-item">导出数据表 (Excel / CSV)</button>
+                            </div>
+                        </div>
                     </div>
                 </div>
+
                 <div id="article-list" class="archive-article-list"></div>
             </div>
 
@@ -262,7 +289,7 @@
                         <span id="task-status-text">正在导出</span>
                     </div>
                     <div class="export-float-actions">
-                        <span class="export-timer-badge" title="任务已运行时长">⏱ <b id="task-timer">00:00</b></span>
+                        <span class="export-timer-badge" title="任务已运行时长" style="display:inline-flex;align-items:center;gap:4px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg><b id="task-timer">00:00</b></span>
                         <button id="cancel-task-btn" class="archive-btn archive-btn-danger archive-btn-sm">终止任务</button>
                     </div>
                 </div>
@@ -326,6 +353,42 @@
     };
 
     /**
+     * Keep-Alive 切回「文章下载」页时调用：不重置 DOM 与进行中的导出任务，
+     * 仅在 hash 显式指定了新 fake_id 时切换公众号，并静默同步账号下拉列表（防新增/删除账号不同步）。
+     */
+    window.onArticlesReactivated = async function () {
+        const { params } = getHashParams();
+        const wantFid = params && params.fake_id ? String(params.fake_id) : "";
+        refreshWereadAccountPill();
+        const sel = document.getElementById("account-select");
+        if (!sel) return;
+
+        // 刷新下拉选项（保留当前选中状态，不打断正在执行的任务）
+        try {
+            const { data } = await fetchJSON("/api/accounts");
+            const freshList = (data && data.accounts) || [];
+            accountsList = freshList;
+            const keepFid = wantFid || currentFakeId || sel.value || "";
+            if (!freshList.length) {
+                sel.innerHTML = '<option value="">暂无收藏的公众号</option>';
+            } else {
+                sel.innerHTML = '<option value="">请选择公众号…</option>' + freshList.map(function (a) {
+                    const isImported = a.fakeid && (String(a.fakeid).startsWith("IMP_") || a.is_imported);
+                    const tag = isImported ? "[直连] " : "[归档] ";
+                    return `<option value="${escapeHtml(a.fakeid)}">${tag}${escapeHtml(a.nickname || a.account)}</option>`;
+                }).join("");
+                if (keepFid && freshList.some(function (a) { return String(a.fakeid) === String(keepFid); })) {
+                    sel.value = keepFid;
+                }
+            }
+        } catch (err) { /* 静默忽略 */ }
+
+        if (wantFid && wantFid !== String(currentFakeId) && !isLoadingAll) {
+            switchAccount(wantFid);
+        }
+    };
+
+    /**
      * 补充本页专用的小样式（格式 chips / 已下载徽章 / 表格）
      */
     function addExtraStyles() {
@@ -333,67 +396,115 @@
         const style = document.createElement("style");
         style.id = "article-extra-css";
         style.textContent = `
-            .archive-input-sm { min-width: auto; padding: 7px 10px; font-size: 13px; }
+            .art-filter-bar {
+                display: flex; align-items: center; justify-content: space-between;
+                gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
+            }
+            .art-export-dock {
+                display: flex; align-items: center; justify-content: space-between;
+                gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 16px;
+                background: var(--archive-surface-subtle);
+                border: 1px solid var(--archive-border);
+                border-radius: 11px;
+            }
+            .art-bar-group {
+                display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+            }
+            .art-count-pill {
+                padding: 5px 12px; border-radius: 999px; font-size: 12.5px;
+                background: var(--archive-surface-subtle); border: 1px solid var(--archive-border);
+                color: var(--archive-text-secondary);
+            }
+            .art-count-pill b { color: var(--archive-text); }
+            .art-select-seg {
+                display: inline-flex; padding: 2px; border-radius: 8px;
+                background: var(--archive-surface-subtle); border: 1px solid var(--archive-border);
+            }
+            .art-seg-btn {
+                border: none; background: transparent; color: var(--archive-text-secondary);
+                font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px;
+                cursor: pointer; font-family: inherit; transition: all 0.14s ease;
+            }
+            .art-seg-btn:hover {
+                background: var(--archive-card-bg); color: var(--archive-text);
+                box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+            }
             .fmt-chip {
-                padding: 5px 12px; border-radius: 7px; font-size: 12.5px; font-weight: 600;
-                border: 1px solid var(--archive-border); background: var(--archive-card-bg);
+                padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+                border: 1px solid var(--archive-border-strong); background: var(--archive-card-bg);
                 color: var(--archive-text-secondary); cursor: pointer; user-select: none;
+                transition: all 0.14s ease;
+            }
+            .fmt-chip:hover {
+                border-color: var(--archive-accent-border); color: var(--archive-accent);
             }
             .fmt-chip.active {
-                background: rgba(37, 99, 235, 0.10);
-                border-color: var(--archive-primary);
-                color: var(--archive-primary);
+                background: var(--archive-accent);
+                border-color: var(--archive-accent);
+                color: #ffffff;
+                box-shadow: 0 2px 6px -2px rgba(5, 150, 105, 0.45);
             }
             .article-table { width: 100%; border-collapse: collapse; font-size: 13px; }
             .article-table th, .article-table td {
-                padding: 9px 8px; text-align: left; border-bottom: 1px solid var(--archive-border);
+                padding: 11px 10px; text-align: left; border-bottom: 1px solid var(--archive-border);
             }
-            .article-table th { font-size: 12px; color: var(--archive-text-secondary); font-weight: 600; }
-            .article-table tr:hover td { background: var(--archive-bg); }
-            .article-table .t-title a { color: var(--archive-text); font-weight: 500; text-decoration: none; }
-            .article-table .t-title a:hover { color: var(--archive-primary); text-decoration: underline; }
-            .article-table .t-date { white-space: nowrap; color: var(--archive-text-secondary); font-size: 12.5px; }
-            .article-table .t-actions { white-space: nowrap; display: flex; gap: 4px; }
+            .article-table th {
+                font-size: 11.5px; color: var(--archive-text-muted); font-weight: 600;
+                letter-spacing: 0.02em;
+            }
+            .article-table tr:hover td { background: var(--archive-surface-subtle); }
+            .article-table .t-title a { color: var(--archive-text); font-weight: 500; text-decoration: none; line-height: 1.5; }
+            .article-table .t-title a:hover { color: var(--archive-accent); }
+            .article-table .t-date { white-space: nowrap; color: var(--archive-text-secondary); font-size: 12px; }
+            .article-table .t-actions { white-space: nowrap; display: flex; gap: 5px; }
             .article-table .t-actions .archive-btn {
-                padding: 3px 8px; font-size: 11px; font-weight: 700;
-                font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-                border-radius: 3px; letter-spacing: 0.02em;
+                height: 26px; padding: 0 8px; font-size: 11px; font-weight: 600;
+                border-radius: 6px; box-shadow: none;
             }
             .article-table .t-actions .one-dl[data-fmt="md"] {
-                background: #09090b; color: #ffffff; border-color: #27272a;
+                background: var(--archive-surface-subtle); color: var(--archive-text); border-color: var(--archive-border-strong);
             }
             .article-table .t-actions .one-dl[data-fmt="md"]:hover {
-                background: #27272a;
+                background: #111827; color: #ffffff; border-color: #111827;
             }
             .article-table .t-actions .one-dl[data-fmt="docx"] {
-                background: #ffffff; color: #2563eb; border-color: #bfdbfe;
+                background: rgba(37, 99, 235, 0.07); color: #2563eb; border-color: rgba(37, 99, 235, 0.22);
             }
             .article-table .t-actions .one-dl[data-fmt="docx"]:hover {
-                background: #eff6ff; border-color: #3b82f6;
+                background: #2563eb; color: #ffffff; border-color: #2563eb;
             }
             .article-table .t-actions .one-dl[data-fmt="html"] {
-                background: #ffffff; color: #475569; border-color: #cbd5e1;
+                background: rgba(5, 150, 105, 0.07); color: #059669; border-color: rgba(5, 150, 105, 0.22);
             }
             .article-table .t-actions .one-dl[data-fmt="html"]:hover {
-                background: #f8fafc; border-color: #94a3b8;
+                background: #059669; color: #ffffff; border-color: #059669;
             }
             .article-table .t-actions .one-dl[data-fmt="pdf"] {
-                background: #ffffff; color: #dc2626; border-color: #fecaca;
+                background: rgba(220, 38, 38, 0.07); color: #dc2626; border-color: rgba(220, 38, 38, 0.22);
             }
             .article-table .t-actions .one-dl[data-fmt="pdf"]:hover {
-                background: #fef2f2; border-color: #ef4444;
+                background: #dc2626; color: #ffffff; border-color: #dc2626;
             }
             .dl-badge {
-                display: inline-block; margin-left: 8px; padding: 1px 6px; border-radius: 2px;
-                font-size: 10.5px; font-weight: 700; vertical-align: 1px;
-                background: #059669; color: #ffffff;
-                font-family: ui-monospace, monospace;
+                display: inline-block; margin-left: 7px; padding: 1px 7px; border-radius: 999px;
+                font-size: 10.5px; font-weight: 600; vertical-align: 1px;
+                background: var(--archive-accent-soft); color: var(--archive-accent);
+                border: 1px solid var(--archive-accent-border);
             }
-            .checkbox-lg { width: 15px; height: 15px; cursor: pointer; accent-color: #09090b; }
-            /* 文章列表滚动容器：限高内滚，几千篇也不把页面撑长；表头吸顶常驻 */
+            .album-pill {
+                display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+                font-size: 10.5px; font-weight: 600; vertical-align: 1px; cursor: pointer;
+                background: var(--archive-accent-soft); color: var(--archive-accent);
+                border: 1px solid var(--archive-accent-border);
+                transition: all 0.14s ease;
+            }
+            .album-pill:hover {
+                background: var(--archive-accent); color: #ffffff; border-color: var(--archive-accent);
+            }
+            .checkbox-lg { width: 15px; height: 15px; cursor: pointer; accent-color: var(--archive-accent); }
             .article-scroll-wrap {
-                max-height: 65vh; overflow-y: auto;
-                border: 1px solid var(--archive-border); border-radius: 4px;
+                max-height: 64vh; overflow-y: auto;
+                border: 1px solid var(--archive-border); border-radius: 11px;
             }
             .article-scroll-wrap .article-table thead th {
                 position: sticky; top: 0; z-index: 5;
@@ -401,18 +512,18 @@
                 box-shadow: 0 1px 0 var(--archive-border);
             }
 
-            /* ── 导出进度悬浮面板：fixed 固定在右下角，任何滚动位置都看得见 ──
-               内容变丰富（步骤条/看板/日志），所以加宽到 560px 并限高内滚 */
+            /* ── 导出进度悬浮面板（精致圆角浮层）── */
             .export-float-panel {
                 position: fixed;
                 right: 22px;
                 bottom: 22px;
                 z-index: 9000;
-                width: 560px;
+                width: 540px;
                 max-width: calc(100vw - 32px);
                 max-height: 82vh;
                 overflow-y: auto;
-                padding: 14px 16px;
+                padding: 16px 18px;
+                border-radius: 14px !important;
                 background: var(--archive-card-bg, #fff);
                 border: 1px solid var(--archive-border);
                 border-radius: 14px;
@@ -580,7 +691,7 @@
         if (target) sel.value = target;
         syncLoadButtonState();
 
-        if (target) switchAccount(target);
+        if (target) return switchAccount(target);
     }
 
     /**
@@ -624,9 +735,11 @@
         if (saved && saved.articles && saved.articles.length) {
             allArticles = saved.articles;
             selectedLinks.clear();
+            selectedAlbumId = "";
             loadInterrupted = !saved.done; // 上次没抓完 → 提示用户点"继续加载"
             // 本次数据直接来自本地档案，没有联网：来源徽章如实标注
             updateActualChannelPill(saved.is_imported ? "import" : "native");
+            refreshAlbumFilterOptions();
             refreshCountBadge();
             renderTable();
             setLoadButtonState(false);
@@ -644,7 +757,9 @@
         } else {
             allArticles = [];
             selectedLinks.clear();
+            selectedAlbumId = "";
             loadInterrupted = false;
+            refreshAlbumFilterOptions();
             refreshCountBadge();
             renderTable();
             setLoadStatus("");
@@ -810,6 +925,7 @@
                 // 中断（但已拿到部分数据）→ 标记可续拉；正常结束 → 清除标记
                 loadInterrupted = hadError && allArticles.length > 0;
                 setLoadButtonState(false);
+                refreshAlbumFilterOptions(selectedAlbumId);
                 refreshCountBadge();
                 // 明确的完成/中断状态提示
                 if (needsCaptureOccurred) {
@@ -1081,11 +1197,73 @@
         return sortArticles(allArticles);
     }
 
+    /** 汇总当前公众号文章中带有的合集列表，刷新工具栏「合集筛选」下拉框 */
+    function refreshAlbumFilterOptions(preferAlbumId) {
+        const sel = document.getElementById("album-filter-select");
+        if (!sel) return;
+
+        const map = new Map(); // id -> {id, title, count}
+        let untagged = 0;
+        allArticles.forEach(function (a) {
+            const albs = Array.isArray(a.albums) ? a.albums : [];
+            if (!albs.length) {
+                untagged++;
+                return;
+            }
+            const seenInArt = new Set();
+            albs.forEach(function (alb) {
+                const aid = String((alb && (alb.id || alb.album_id || alb.title)) || "").trim();
+                const atitle = String((alb && alb.title) || aid).trim();
+                if (!aid || seenInArt.has(aid)) return;
+                seenInArt.add(aid);
+                if (!map.has(aid)) {
+                    map.set(aid, { id: aid, title: atitle, count: 0 });
+                }
+                map.get(aid).count++;
+            });
+        });
+
+        const albums = [...map.values()].sort(function (a, b) { return b.count - a.count; });
+        let html = `<option value="">合集筛选：全部文章 (${allArticles.length})</option>`;
+        if (albums.length) {
+            html += albums.map(function (alb) {
+                return `<option value="${escapeHtml(alb.id)}">${escapeHtml(alb.title)} (${alb.count}篇)</option>`;
+            }).join("");
+            if (untagged > 0) {
+                html += `<option value="__none__">未归入合集 (${untagged}篇)</option>`;
+            }
+        } else {
+            html += `<option value="__collect__">暂无合集数据（点击按合集采集…）</option>`;
+        }
+        sel.innerHTML = html;
+
+        const targetId = preferAlbumId !== undefined ? String(preferAlbumId || "") : selectedAlbumId;
+        if (targetId && (targetId === "__none__" || map.has(targetId))) {
+            selectedAlbumId = targetId;
+            sel.value = targetId;
+        } else {
+            selectedAlbumId = "";
+            sel.value = "";
+        }
+    }
+
     function filteredArticles() {
         const kw = (document.getElementById("article-keyword")?.value || "").trim().toLowerCase();
         let list = allArticles;
+        if (selectedAlbumId === "__none__") {
+            list = list.filter(function (a) {
+                return !Array.isArray(a.albums) || a.albums.length === 0;
+            });
+        } else if (selectedAlbumId) {
+            list = list.filter(function (a) {
+                return Array.isArray(a.albums) && a.albums.some(function (alb) {
+                    const aid = String((alb && (alb.id || alb.album_id || alb.title)) || "").trim();
+                    return aid === selectedAlbumId;
+                });
+            });
+        }
         if (kw) {
-            list = allArticles.filter(function (a) {
+            list = list.filter(function (a) {
                 return (a.title || "").toLowerCase().includes(kw);
             });
         }
@@ -1100,13 +1278,14 @@
         const listEl = document.getElementById("article-list");
         const kw = (document.getElementById("article-keyword")?.value || "").trim();
         const sortVal = currentSortValue();
-        // 非默认从新到旧、或有搜索词时必须全量重渲染
-        if (!appendOnly || kw || sortVal !== "newest") {
-            const list = (kw || sortVal !== "newest") ? filteredArticles() : allArticles;
+        // 非默认从新到旧、有搜索词或有合集筛选时必须全量重渲染
+        if (!appendOnly || kw || selectedAlbumId || sortVal !== "newest") {
+            const list = (kw || selectedAlbumId || sortVal !== "newest") ? filteredArticles() : allArticles;
             if (!list.length) {
-                listEl.innerHTML = kw
-                    ? `<div class="archive-empty" style="padding:24px 0;"><p>没有匹配「${escapeHtml(kw)}」的文章</p></div>`
-                    : `<div class="archive-empty" style="padding:24px 0;"><p>暂无文章</p></div>`;
+                const emptyText = kw
+                    ? `没有匹配「${escapeHtml(kw)}」的文章`
+                    : (selectedAlbumId ? "该合集筛选条件下暂无文章" : "暂无文章");
+                listEl.innerHTML = `<div class="archive-empty" style="padding:24px 0;"><p>${emptyText}</p></div>`;
                 return;
             }
             listEl.innerHTML = buildTableHTML(list);
@@ -1165,12 +1344,19 @@
                     ${a.like_num ? `<span title="点赞数" style="color:#ef4444;font-weight:600;display:inline-flex;align-items:center;gap:3px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path></svg>${lStr}</span>` : ''}
                 </span>`;
             }
+            const albumBadges = Array.isArray(a.albums) && a.albums.length
+                ? a.albums.map(function (alb) {
+                    const aid = String((alb && (alb.id || alb.album_id || alb.title)) || "").trim();
+                    const atitle = String((alb && alb.title) || aid).trim();
+                    return `<span class="album-pill" data-album-id="${escapeHtml(aid)}" title="点击按此合集筛选">${escapeHtml(atitle)}</span>`;
+                }).join("")
+                : "";
             return `
                 <tr data-idx="${idx}" data-link="${escapeHtml(link)}">
                     <td><input type="checkbox" class="checkbox-lg row-check"${checked}></td>
                     <td>${idx + 1}</td>
                     <td class="t-title">
-                        <a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(a.title)}">${escapeHtml(a.title || "无标题")}</a>${isDl ? '<span class="dl-badge">已下载</span>' : ''}
+                        <a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(a.title)}">${escapeHtml(a.title || "无标题")}</a>${isDl ? '<span class="dl-badge">已下载</span>' : ''}${albumBadges}
                     </td>
                     <td class="t-date">${escapeHtml(formatTime(a.update_time))}</td>
                     <td class="t-date">${statsHtml}</td>
@@ -1211,8 +1397,17 @@
             }
         };
 
-        // 单篇多格式下载（委托点击）：按 link 查文章，排序/过滤都不会取错行
+        // 单篇多格式下载 & 合集徽章点击筛选（委托点击）
         scope.onclick = function (e) {
+            const pill = e.target.closest(".album-pill");
+            if (pill && pill.dataset.albumId) {
+                const aid = pill.dataset.albumId;
+                selectedAlbumId = (selectedAlbumId === aid) ? "" : aid;
+                const sel = document.getElementById("album-filter-select");
+                if (sel) sel.value = selectedAlbumId;
+                renderTable(false);
+                return;
+            }
             const btn = e.target.closest(".one-dl");
             if (!btn) return;
             const tr = btn.closest("tr");
@@ -1638,8 +1833,8 @@
         }
 
         const titleText = onlyLinks
-            ? `🔗 导出文章链接 (共 ${articles.length} 篇)`
-            : `📋 导出标题+链接 (共 ${articles.length} 篇)`;
+            ? `导出文章链接 (共 ${articles.length} 篇)`
+            : `导出标题+链接 (共 ${articles.length} 篇)`;
 
         let exportText = "";
         if (onlyLinks) {
@@ -1675,8 +1870,8 @@
                 </div>
             `,
             footer: `
-                <button class="archive-btn archive-btn-primary archive-btn-sm" id="btn-copy-links-content">📋 复制全部到剪贴板</button>
-                <button class="archive-btn archive-btn-secondary archive-btn-sm" id="btn-download-links-txt">💾 下载 TXT 文本</button>
+                <button class="archive-btn archive-btn-primary archive-btn-sm" id="btn-copy-links-content">复制全部到剪贴板</button>
+                <button class="archive-btn archive-btn-secondary archive-btn-sm" id="btn-download-links-txt">下载 TXT 文本</button>
                 <button class="archive-btn archive-btn-secondary archive-btn-sm" onclick="Modal.close()">关闭</button>
             `,
             onOpen: function () {
@@ -1903,6 +2098,7 @@
      */
     function startExportPolling(taskId) {
         currentTaskId = taskId;
+        if (window.setRouteTaskRunning) window.setRouteTaskRunning("articles", true);
 
         const card = document.getElementById("export-task-card");
         const statusEl = document.getElementById("task-status-text");
@@ -1950,6 +2146,7 @@
                 const { ok, data } = await fetchJSON(`/api/articles/download-status/${taskId}`);
                 if (!ok || !data || data.error) { // 任务不存在等异常：停止轮询并收起面板
                     clearInterval(exportTimer); exportTimer = null;
+                    if (window.setRouteTaskRunning) window.setRouteTaskRunning("articles", false);
                     card.style.display = "none";
                     return;
                 }
@@ -1997,6 +2194,7 @@
 
                 if (["completed", "cancelled", "failed"].includes(t.status)) {
                     clearInterval(exportTimer); exportTimer = null;
+                    if (window.setRouteTaskRunning) window.setRouteTaskRunning("articles", false);
                     barEl.classList.remove("animating"); // 停止流动高光
                     percentEl.textContent = "100%";
                     barEl.style.width = "100%";
@@ -2080,7 +2278,7 @@
         const selectedCount = selectedLinks.size;
 
         Modal.open({
-            title: "📊 导出文章数据",
+            title: "导出文章数据",
             content: `
                 <div style="font-size:13px;line-height:1.7;color:var(--archive-text-secondary);">
                     <p style="margin:0 0 10px;">按时间范围筛选当前公众号已加载的文章，导出成数据表（Excel / CSV）；也可以直接把这批文章送进批量导出，导出全文合集。</p>
@@ -2335,6 +2533,14 @@ const rangeSel = document.getElementById("ed-range");
             }
         });
 
+        // 按公众号合集采集
+        const importAlbumBtn = document.getElementById("import-album-btn");
+        if (importAlbumBtn) {
+            importAlbumBtn.addEventListener("click", function () {
+                openImportAlbumModal(currentFakeId, currentAccountName);
+            });
+        }
+
         // 导入全量历史文章
         const importBtn = document.getElementById("import-articles-btn");
         if (importBtn) {
@@ -2382,6 +2588,20 @@ const rangeSel = document.getElementById("ed-range");
             renderTable(false); // 排序变化必须全量重渲染
         });
 
+        // 合集筛选切换
+        const albumFilterSel = document.getElementById("album-filter-select");
+        if (albumFilterSel) {
+            albumFilterSel.addEventListener("change", function (e) {
+                if (e.target.value === "__collect__") {
+                    e.target.value = selectedAlbumId || "";
+                    openImportAlbumModal(currentFakeId, currentAccountName);
+                    return;
+                }
+                selectedAlbumId = e.target.value || "";
+                renderTable(false);
+            });
+        }
+
         // 本地即时搜索：输入即过滤（数据已全量在内存，无需请求后端）
         document.getElementById("article-keyword").addEventListener("input", function () {
             renderTable(false);
@@ -2404,10 +2624,28 @@ const rangeSel = document.getElementById("ed-range");
         // 批量导出
         document.getElementById("export-selected-btn").addEventListener("click", exportSelected);
 
+        // 「更多导出 ▾」下拉菜单交互（全局点击监听器只注册一次，避免切换 Tab 重复绑定）
+        const moreDrop = document.getElementById("more-export-dropdown");
+        const moreToggle = document.getElementById("more-export-toggle");
+        if (moreDrop && moreToggle) {
+            moreToggle.addEventListener("click", function (e) {
+                e.stopPropagation();
+                moreDrop.classList.toggle("open");
+            });
+            if (!window.__moreExportDocBound) {
+                window.__moreExportDocBound = true;
+                document.addEventListener("click", function () {
+                    const d = document.getElementById("more-export-dropdown");
+                    if (d) d.classList.remove("open");
+                });
+            }
+        }
+
         // 导出文章链接
         const linksBtn = document.getElementById("export-links-btn");
         if (linksBtn) {
             linksBtn.addEventListener("click", function () {
+                if (moreDrop) moreDrop.classList.remove("open");
                 openExportLinksModal(true);
             });
         }
@@ -2416,6 +2654,7 @@ const rangeSel = document.getElementById("ed-range");
         const titleLinksBtn = document.getElementById("export-title-links-btn");
         if (titleLinksBtn) {
             titleLinksBtn.addEventListener("click", function () {
+                if (moreDrop) moreDrop.classList.remove("open");
                 openExportLinksModal(false);
             });
         }
@@ -2423,7 +2662,10 @@ const rangeSel = document.getElementById("ed-range");
         // 导出文章数据（按时间范围：近一年 / 近半年 / 自定义）
         const exportDataBtn = document.getElementById("export-data-btn");
         if (exportDataBtn) {
-            exportDataBtn.addEventListener("click", openExportDataModal);
+            exportDataBtn.addEventListener("click", function () {
+                if (moreDrop) moreDrop.classList.remove("open");
+                openExportDataModal();
+            });
         }
 
         // 停止导出 / 关闭面板：同一按钮复用
@@ -2523,6 +2765,7 @@ const rangeSel = document.getElementById("ed-range");
             if (logoutBtn) logoutBtn.style.display = "none";
         }
     }
+    window.refreshWereadAccountPill = refreshWereadAccountPill;
 
     /**
      * 退出微信读书登录
@@ -2828,7 +3071,7 @@ const rangeSel = document.getElementById("ed-range");
                                 pill.style.color = "var(--archive-primary,#2563eb)";
                             }
                         } else {
-                            badge.innerHTML = "⏳ 待在微信中点开文章激活";
+                            badge.innerHTML = "待在微信中点开文章激活";
                             badge.style.background = "rgba(245,158,11,0.12)";
                             badge.style.color = "var(--archive-warning,#f59e0b)";
                             badge.style.borderColor = "rgba(245,158,11,0.3)";
@@ -3033,6 +3276,153 @@ const rangeSel = document.getElementById("ed-range");
                         }
                     });
                 }
+            }
+        });
+    }
+
+    /* ================= 按公众号合集采集入库模态框 ================= */
+
+    function openImportAlbumModal(targetFakeId, targetName) {
+        const curFid = targetFakeId || currentFakeId || "";
+        const curAcc = accountsList.find(function (a) { return String(a.fakeid) === String(curFid); });
+        const curName = targetName || (curAcc ? curAcc.nickname : currentAccountName) || "";
+
+        Modal.open({
+            title: "按微信公众号合集采集",
+            content: `
+                <div style="font-size:13px;line-height:1.75;color:var(--archive-text-secondary);">
+                    <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+                        <b style="color:var(--archive-text);">免登录采集原理：</b>微信读书与历史列表接口本身不返回公众号合集标签；但通过粘贴<b>合集链接</b>或<b>合集内任意一篇文章链接</b>，可免登录自动翻页拉取该合集全部文章，并给当前公众号文章打上合集分类，随后在工具栏「合集筛选」里一键筛选导出。
+                    </div>
+
+                    <div class="archive-form-group" style="margin-bottom:12px;">
+                        <label style="display:block;font-weight:600;margin-bottom:6px;color:var(--archive-text);">归属公众号：</label>
+                        <select id="album-import-account-select" class="archive-input" style="width:100%;">
+                            <option value="">（自动根据链接识别公众号并匹配/建档）</option>
+                            ${accountsList.map(function (a) {
+                                return `<option value="${escapeHtml(a.fakeid)}" ${String(a.fakeid) === String(curFid) ? "selected" : ""}>${escapeHtml(a.nickname)}</option>`;
+                            }).join("")}
+                        </select>
+                    </div>
+
+                    <div class="archive-form-group">
+                        <label style="display:block;font-weight:600;margin-bottom:6px;color:var(--archive-text);">粘贴合集链接或合集内任意一篇推文链接（支持多行）：</label>
+                        <textarea id="album-import-urls" class="archive-input" rows="4"
+                            placeholder="合集链接示例：https://mp.weixin.qq.com/mp/appmsgalbum?__biz=xxx&action=getalbum&album_id=xxx&#10;或直接粘贴该合集里的任意一篇文章链接：https://mp.weixin.qq.com/s/xxxxxxxxx"
+                            style="width:100%;font-family:ui-monospace,monospace;font-size:12.5px;line-height:1.6;resize:vertical;padding:8px 10px;"></textarea>
+                        <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <span style="font-size:12px;">微信打开合集 → 右上角「…」→ 复制链接；或直接贴单篇文章链接点右侧「探测合集」</span>
+                            <button type="button" id="album-modal-scan-btn" class="archive-btn archive-btn-secondary archive-btn-sm"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>探测合集</button>
+                        </div>
+                    </div>
+
+                    <div id="album-modal-detected-box" style="display:none;margin-top:12px;padding:10px 12px;background:var(--archive-bg);border:1px solid rgba(16,185,129,0.45);border-radius:8px;">
+                        <div id="album-modal-detected-title" style="font-weight:700;color:var(--archive-text);margin-bottom:6px;"></div>
+                        <div id="album-modal-detected-list" style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow-y:auto;"></div>
+                    </div>
+
+                    <div id="album-import-status" style="margin-top:12px;font-weight:600;font-size:13px;display:none;"></div>
+                </div>
+            `,
+            footer: `
+                <button class="archive-btn archive-btn-secondary" onclick="Modal.close()">取消</button>
+                <button id="album-modal-go-btn" class="archive-btn archive-btn-primary" style="background:#059669;border-color:#059669;">采集并入库</button>
+            `,
+            onOpen: function () {
+                const urlsEl = document.getElementById("album-import-urls");
+                const accSel = document.getElementById("album-import-account-select");
+                const scanBtn = document.getElementById("album-modal-scan-btn");
+                const goBtn = document.getElementById("album-modal-go-btn");
+                const detBox = document.getElementById("album-modal-detected-box");
+                const detTitle = document.getElementById("album-modal-detected-title");
+                const detList = document.getElementById("album-modal-detected-list");
+                const statusEl = document.getElementById("album-import-status");
+
+                scanBtn.addEventListener("click", async function () {
+                    const txt = (urlsEl.value || "").trim();
+                    if (!txt) { showToast("请先粘贴文章链接或合集链接", "warning"); return; }
+                    scanBtn.disabled = true;
+                    scanBtn.textContent = "探测中…";
+                    statusEl.style.display = "none";
+                    try {
+                        const { ok, data } = await postJSON("/api/articles/scan-albums", { target: txt });
+                        const albs = (ok && data && Array.isArray(data.albums)) ? data.albums : [];
+                        if (!albs.length) {
+                            detBox.style.display = "none";
+                            statusEl.style.display = "block";
+                            statusEl.style.color = "var(--archive-warning, #d97706)";
+                            statusEl.textContent = (data && data.error) || "未从该链接中检测到公众号合集，请尝试直接粘贴合集链接。";
+                            return;
+                        }
+                        detTitle.textContent = `检测到 ${albs.length} 个合集（勾选需要采集入库的合集）：`;
+                        detList.innerHTML = albs.map(function (a, i) {
+                            const cnt = a.article_count ? `（约 ${a.article_count} 篇）` : "";
+                            return `<label style="display:flex;align-items:flex-start;gap:7px;cursor:pointer;">
+                                <input type="checkbox" class="album-modal-check" checked data-url="${escapeHtml(a.url || "")}" style="margin-top:3px;">
+                                <span style="color:var(--archive-text);font-weight:600;">《${escapeHtml(a.title || ("合集_" + (i + 1)))}》<span style="font-weight:400;color:var(--archive-text-secondary);">${cnt}</span></span>
+                            </label>`;
+                        }).join("");
+                        detBox.style.display = "block";
+                    } catch (err) {
+                        statusEl.style.display = "block";
+                        statusEl.style.color = "var(--archive-danger, #dc2626)";
+                        statusEl.textContent = "探测失败：" + (err.message || err);
+                    } finally {
+                        scanBtn.disabled = false;
+                        scanBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>探测合集`;
+                    }
+                });
+
+                goBtn.addEventListener("click", async function () {
+                    const checked = [...document.querySelectorAll(".album-modal-check:checked")]
+                        .map(el => el.dataset.url)
+                        .filter(Boolean);
+                    const rawText = (urlsEl.value || "").trim();
+                    const submitUrls = checked.length ? checked : rawText;
+                    if (!submitUrls || (Array.isArray(submitUrls) && !submitUrls.length)) {
+                        showToast("请先粘贴合集链接或文章链接", "warning");
+                        return;
+                    }
+
+                    const targetFid = (accSel && accSel.value) || "";
+                    const accObj = accountsList.find(function (a) { return String(a.fakeid) === String(targetFid); });
+                    const targetAccName = accObj ? accObj.nickname : (targetFid ? curName : "");
+
+                    goBtn.disabled = true;
+                    goBtn.textContent = "正在翻页采集…";
+                    statusEl.style.display = "block";
+                    statusEl.style.color = "#059669";
+                    statusEl.textContent = "正在解析合集并翻页拉取全部文章，篇数较多时需要几秒，请稍候…";
+
+                    try {
+                        const { ok, data } = await postJSON("/api/articles/import-album", {
+                            urls: submitUrls,
+                            fakeid: targetFid,
+                            account_name: targetAccName
+                        });
+                        if (ok && data && data.success) {
+                            showToast(data.message || "合集采集成功", "success");
+                            const firstAlbId = (data.albums && data.albums[0] && data.albums[0].id) || "";
+                            const goFid = data.fakeid || targetFid || currentFakeId;
+                            Modal.close();
+                            // 刷新公众号列表（兼容自动建档的新号）并切换到目标号 + 自动选中刚采集的合集筛选
+                            await initAccountSelect(goFid);
+                            if (firstAlbId) {
+                                refreshAlbumFilterOptions(firstAlbId);
+                                renderTable(false);
+                            }
+                        } else {
+                            statusEl.style.color = "var(--archive-danger, #dc2626)";
+                            statusEl.textContent = (data && (data.error || data.message)) || "合集采集失败";
+                        }
+                    } catch (err) {
+                        statusEl.style.color = "var(--archive-danger, #dc2626)";
+                        statusEl.textContent = "采集请求异常：" + (err.message || err);
+                    } finally {
+                        goBtn.disabled = false;
+                        goBtn.textContent = "采集并入库";
+                    }
+                });
             }
         });
     }

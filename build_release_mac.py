@@ -382,6 +382,7 @@ def main() -> None:
         "backend.updater",
         "backend.wechat_credential",
         "backend.wechat_auth",
+        "backend.wechat_album",
         "backend.account_pool",
         "backend.rss_scheduler",
         "backend.article_importer",

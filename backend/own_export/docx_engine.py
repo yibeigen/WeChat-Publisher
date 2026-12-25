@@ -34,6 +34,7 @@ def set_cell_background(cell, fill_hex: str):
 
 def set_cell_margins(cell, top=120, bottom=120, left=160, right=160):
     """设置单元格内边距 (1 pt = 20 dxa)"""
+    tcPr = cell._tc.get_or_add_tcPr()
     tcMar = parse_xml(
         f'<w:tcMar {nsdecls("w")}>'
         f'<w:top w:w="{top}" w:type="dxa"/>'
@@ -125,11 +126,21 @@ def format_run(
 # Markdown 文本预处理与行内样式解析
 # ---------------------------------------------------------------------------
 
+_XML_ILLEGAL_RE = re.compile(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]')
+
+
+def clean_xml_text(text: str) -> str:
+    """清除 Word/XML 不支持的 ASCII 控制字符，防止 python-docx 写入时抛 ValueError"""
+    if not text:
+        return ""
+    return _XML_ILLEGAL_RE.sub("", text)
+
+
 def sanitize_markdown_text(text: str) -> str:
     """预处理并清洗 Markdown/HTML 杂质与转义实体"""
     if not text:
         return ""
-    t = html.unescape(text)
+    t = clean_xml_text(html.unescape(text))
     t = re.sub(r'\(javascript:[^\)]*\)', '', t, flags=re.IGNORECASE)
     # 移除泄露在普通文本里的未闭合图片 Markdown（会由图片渲染器单独处理）
     t = re.sub(r'!\[(?P<alt>.*?)\]\(\s*(?P<src>[^\s\)"]+)(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)', '', t)
@@ -266,7 +277,7 @@ def render_code_box(doc: Document, code_text: str):
     p.paragraph_format.space_before = Pt(0)
     p.paragraph_format.space_after = Pt(0)
     p.paragraph_format.line_spacing = 1.18
-    r = p.add_run(code_text)
+    r = p.add_run(clean_xml_text(code_text))
     format_run(r, font_name="Consolas", font_size=Pt(9.0), color=RGBColor(30, 41, 59))
 
     spacer = doc.add_paragraph()
@@ -403,7 +414,7 @@ def append_article_content_to_docx(
     meta: {"title", "author", "source", "publish_time", "url"}
     base_dir: 文章目录（用于解析 media/ 相对路径图片）
     """
-    title = meta.get("title") or "未命名文章"
+    title = clean_xml_text(meta.get("title") or "未命名文章")
 
     # 1. 文章大标题（18pt 加粗深蓝）
     h_p = doc.add_paragraph()
@@ -702,5 +713,6 @@ def markdown_to_docx(content_markdown: str, meta: dict, base_dir: Path, out_path
         return out_path.exists() and out_path.stat().st_size > 0
     except Exception as e:
         import logging
-        logging.getLogger(__name__).debug("[own_export.docx] 渲染失败: %s", e)
+        logging.getLogger(__name__).warning("[own_export.docx] 渲染失败: %s", e, exc_info=True)
+        print(f"[own_export.docx] 渲染失败: {e}", flush=True)
         return False

@@ -795,8 +795,9 @@ def clean_wechat_article_url(url: str) -> str:
             return url
         query = parse_qs(parsed.query)
         # 移除容易触发风控检查或重定向验证码的冗余参数
+        # 注意：chksm 是微信长链校验摘要，绝对不能移除，否则 100% 触发 wappoc_appmsgcaptcha 验证码拦截
         drop_keys = {
-            "scene", "subscene", "sessionid", "chksm", "sharer_shareid",
+            "scene", "subscene", "sessionid", "sharer_shareid",
             "sharer_sharetime", "key", "pass_ticket", "uin", "devicetype",
             "version", "x5", "src", "asc", "clicktime", "enterid", "rd2exitd",
             "item_show_type", "exportkey"
@@ -1128,12 +1129,36 @@ def _collect_article_files(art_dir: Path, meta: dict) -> dict:
     return files
 
 
+def article_identity_key(url: str) -> str:
+    """生成文章唯一标识（兼容短链 /s/<id> 与长链 /s?__biz=...&mid=...&idx=...）。
+
+    【合集全下成同一篇根治】微信合集长链在 '?' 前全是 'https://mp.weixin.qq.com/s'，
+    旧代码用 split('?')[0] 做缓存匹配导致合集第 2~N 篇 100% 命中第 1 篇缓存！
+    """
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if "/s/" in u:
+        sid = u.split("/s/", 1)[1].split("?")[0].split("#")[0].strip("/")
+        if sid:
+            return "s:" + sid.replace("~", "_")
+    from urllib.parse import urlparse, parse_qs
+    p = urlparse(u)
+    q = parse_qs(p.query)
+    biz = (q.get("__biz") or [""])[0]
+    mid = (q.get("mid") or [""])[0]
+    idx = (q.get("idx") or ["1"])[0]
+    if biz and mid:
+        return f"l:{biz}:{mid}:{idx}"
+    return u.split("?")[0].split("#")[0]
+
+
 def _find_cached_article(out_dir: Path, clean_url: str, formats=None, image_mode: str = None):
     """
     在输出目录中查找与目标 URL 相同、且格式齐全的已下载文章。
 
     命中条件：
-      1. 某个子目录的 metadata.json 中 url 与目标一致（忽略查询参数差异）；
+      1. 某个子目录的 metadata.json 中文章唯一标识与目标一致（兼容短链与 __biz+mid+idx 长链）；
       2. 调用方要求的 formats 都已有对应文件（formats=None 表示不挑剔，有记录即命中）；
       3. 【缩略图无图根治】配图模式一致：缓存里记录的 image_mode 必须与本次请求
          一致。否则用户先用「无图」下载过、再切「缩略图/原图」重新下载时会直接
@@ -1149,8 +1174,8 @@ def _find_cached_article(out_dir: Path, clean_url: str, formats=None, image_mode
     except OSError:
         return None
 
-    # 归一化比较：去掉查询参数，避免同一篇文章因 utm 等尾参不同而误判为未下载
-    url_norm = (clean_url or "").split("?")[0]
+    # 使用文章唯一标识比较（绝不能用 split("?")[0]，否则所有长链都会坍缩成 /s）
+    url_norm = article_identity_key(clean_url)
     if not url_norm:
         return None
 
@@ -1162,7 +1187,7 @@ def _find_cached_article(out_dir: Path, clean_url: str, formats=None, image_mode
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except Exception:
             continue
-        meta_url = (meta.get("url") or "").split("?")[0]
+        meta_url = article_identity_key(meta.get("url") or "")
         if meta_url != url_norm:
             continue
 
@@ -1381,14 +1406,16 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
             digest = digest.replace(k, v)
 
     publish_time = int(datetime.now(timezone.utc).timestamp())
-    # 提取微信文章中的发布时间戳 ct
-    ct_match = re.search(r'\bct\s*=\s*["\']?(\d+)["\']?', raw_html)
-    if ct_match:
-        publish_time = int(ct_match.group(1))
+    # 提取微信文章中的发布时间戳 ct（忽略 0 等无效占位值）
+    ct_match = re.search(r'\bct\s*=\s*["\']?(\d{9,13})["\']?', raw_html)
+    if ct_match and int(ct_match.group(1)) > 0:
+        ts_val = int(ct_match.group(1))
+        publish_time = ts_val // 1000 if ts_val > 100_000_000_000 else ts_val
     else:
-        pt_match = re.search(r'\bpublish_time\s*=\s*["\']?(\d+)["\']?', raw_html)
-        if pt_match:
-            publish_time = int(pt_match.group(1))
+        pt_match = re.search(r'\bpublish_time\s*=\s*["\']?(\d{9,13})["\']?', raw_html)
+        if pt_match and int(pt_match.group(1)) > 0:
+            ts_val = int(pt_match.group(1))
+            publish_time = ts_val // 1000 if ts_val > 100_000_000_000 else ts_val
 
     # 从 HTML 提取标题，增加多路 Fallback 兜底（属性顺序无关）
     page_title = ""

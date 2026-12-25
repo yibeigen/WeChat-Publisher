@@ -136,9 +136,11 @@ def html_to_markdown(content_html: str, meta: dict = None, media_map: dict = Non
     info_parts = []
     if meta.get("author"):
         info_parts.append(meta["author"])
+    if meta.get("source") and meta.get("source") != meta.get("author"):
+        info_parts.append(meta["source"])
     if formatted_date:
         info_parts.append(formatted_date)
-    elif meta.get("publish_time"):
+    elif meta.get("publish_time") and str(meta["publish_time"]) != "0":
         info_parts.append(str(meta["publish_time"]))
     if meta.get("read_num"):
         r_val = meta["read_num"]
@@ -152,7 +154,9 @@ def html_to_markdown(content_html: str, meta: dict = None, media_map: dict = Non
         k_val = meta["looking_num"]
         k_str = f"{k_val / 10000:.1f}万" if k_val >= 10000 else str(k_val)
         info_parts.append(f"在看 {k_str}")
-    if meta.get("source"):
+    if meta.get("url"):
+        info_parts.append(f"[原文链接]({meta['url']})")
+    elif meta.get("source") and str(meta["source"]).startswith("http"):
         info_parts.append(f"[原文链接]({meta['source']})")
 
     if info_parts:

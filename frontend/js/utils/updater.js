@@ -8,6 +8,7 @@
 
     const DEFAULT_RELEASES_URL = "https://github.com/yibeigen/WeChat-Publisher/releases";
     const NOTIFIED_PREFIX = "wp_update_notified_";
+    const SKIPPED_PREFIX = "wp_update_skipped_";
 
     let currentVersion = "";
     let latestInfo = null;
@@ -140,7 +141,8 @@
             </div>`;
 
         const footerBtns = `
-            <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" onclick="Modal.close()">关闭</button>
+            ${hasUpdate ? `<button type="button" id="updater-skip-btn" class="archive-btn archive-btn-ghost archive-btn-sm" style="margin-right:auto;color:${TEXT_SUB};">跳过此版本</button>` : ""}
+            <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" onclick="Modal.close()">稍后再说</button>
             <a href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer"
                class="archive-btn archive-btn-secondary archive-btn-sm" style="text-decoration:none;">前往 GitHub ↗</a>
             ${hasUpdate && downloadUrl ? `<button type="button" id="updater-download-btn" class="archive-btn archive-btn-primary archive-btn-sm">下载更新包</button>` : ""}
@@ -161,6 +163,15 @@
             onOpen: function () {
                 const dlBtn = document.getElementById("updater-download-btn");
                 const openBtn = document.getElementById("updater-open-folder-btn");
+                const skipBtn = document.getElementById("updater-skip-btn");
+
+                if (skipBtn && hasUpdate && latVer) {
+                    skipBtn.addEventListener("click", function () {
+                        try { localStorage.setItem(SKIPPED_PREFIX + latVer, "1"); } catch (e) {}
+                        Modal.close();
+                        showToast(`已跳过 v${latVer} 启动提醒，仍可随时点击右上角「发现 v${latVer}」查看`, "info", 4000);
+                    });
+                }
 
                 if (openBtn) {
                     openBtn.addEventListener("click", async function () {
@@ -301,10 +312,23 @@
                     showToast(`当前已是最新版本 v${data.current_version || currentVersion}`, "success", 3500);
                 }
             } else if (data.has_update && data.latest_version) {
-                const key = NOTIFIED_PREFIX + data.latest_version;
-                if (!sessionStorage.getItem(key)) {
-                    sessionStorage.setItem(key, "1");
-                    showToast(`发现 GitHub 新版本 v${data.latest_version}，点击右上角「发现 v${data.latest_version}」查看更新`, "info", 7000, "有新版本可用");
+                const ver = String(data.latest_version);
+                const notifiedKey = NOTIFIED_PREFIX + ver;
+                const skippedKey = SKIPPED_PREFIX + ver;
+                const skipped = (function () {
+                    try { return !!localStorage.getItem(skippedKey); } catch (e) { return false; }
+                })();
+
+                // 启动自动检测到新版本：未跳过且本次会话未弹过 → 直接弹出更新提示窗口（不打断正在打开的其他弹窗）
+                if (!skipped && !sessionStorage.getItem(notifiedKey)) {
+                    sessionStorage.setItem(notifiedKey, "1");
+                    const modalOpen = document.getElementById("modal-overlay")?.classList.contains("active")
+                        || document.getElementById("login-modal-overlay")?.classList.contains("active");
+                    if (!modalOpen && window.Modal && typeof window.Modal.open === "function") {
+                        renderModal(data);
+                    } else {
+                        showToast(`发现 GitHub 新版本 v${ver}，点击右上角「发现 v${ver}」查看更新`, "info", 7000, "有新版本可用");
+                    }
                 }
             }
             return data;

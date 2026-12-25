@@ -73,13 +73,15 @@
         card.className = "archive-account-item";
 
         card.innerHTML = `
-            <img src="${safeLogo}" alt="" onerror="this.src='${DEFAULT_LOGO}'">
-            <div class="archive-account-meta">
-                <p class="archive-account-item-title" title="${escapeHtml(account.nickname)}">${escapeHtml(account.nickname)}</p>
-                <p class="archive-account-item-desc" style="font-family:monospace;word-break:break-all;">${safeFeedUrl}</p>
+            <div class="archive-account-item-head">
+                <img src="${safeLogo}" alt="" onerror="this.src='${DEFAULT_LOGO}'">
+                <div class="archive-account-meta">
+                    <p class="archive-account-item-title" title="${escapeHtml(account.nickname)}">${escapeHtml(account.nickname)}</p>
+                    <p class="archive-account-item-desc" style="font-family:ui-monospace,monospace;" title="${safeFeedUrl}">${safeFeedUrl}</p>
+                </div>
             </div>
             <div class="archive-account-actions">
-                <button class="archive-btn archive-btn-primary archive-btn-sm btn-copy-rss">复制链接</button>
+                <button class="archive-btn archive-btn-primary archive-btn-sm btn-primary-grow btn-copy-rss">复制订阅链接</button>
                 <a class="archive-btn archive-btn-secondary archive-btn-sm" href="${safeFeedUrl}" target="_blank" rel="noopener noreferrer">预览</a>
             </div>
         `;

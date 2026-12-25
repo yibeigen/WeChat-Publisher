@@ -16,7 +16,7 @@ from backend.runtime import app_dir
 # ── 版本号 ────────────────────────────────────────────────
 # 必须与发布包文件名 / GitHub Release 的 tag 保持一致，
 # 否则程序内的「检查更新」会把同版本误判成有新版本。
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 
 # ── 路径配置 ──────────────────────────────────────────────
 if getattr(sys, 'frozen', False):
@@ -315,7 +315,7 @@ def report_proxy_status(proxy_url: str, success: bool):
 
 
 def normalize_wechat_url(url: str) -> str:
-    """归一化微信文章链接，消除 HTML 转义实体(&amp;)与动态追踪参数（如 chksm, scene, pass_ticket 等），提取规范 URL"""
+    """归一化微信文章链接，消除 HTML 转义实体(&amp;)与动态追踪参数（如 scene, pass_ticket 等），保留必需校验参数 chksm"""
     if not url or not isinstance(url, str):
         return ""
 
@@ -336,16 +336,20 @@ def normalize_wechat_url(url: str) -> str:
             mid = query.get("mid", [""])[0]
             idx = query.get("idx", [""])[0]
             sn = query.get("sn", [""])[0]
+            chksm = query.get("chksm", [""])[0]
 
             if biz and mid and idx and sn:
-                return f"https://mp.weixin.qq.com/s?__biz={biz}&mid={mid}&idx={idx}&sn={sn}"
+                base = f"https://mp.weixin.qq.com/s?__biz={biz}&mid={mid}&idx={idx}&sn={sn}"
+                # 【验证码根治】chksm 是微信长链校验摘要，剥掉会 100% 触发 wappoc_appmsgcaptcha 验证码拦截
+                return f"{base}&chksm={chksm}" if chksm else base
             elif biz and mid and idx:
-                return f"https://mp.weixin.qq.com/s?__biz={biz}&mid={mid}&idx={idx}"
+                base = f"https://mp.weixin.qq.com/s?__biz={biz}&mid={mid}&idx={idx}"
+                return f"{base}&chksm={chksm}" if chksm else base
             elif sn:
                 return f"https://mp.weixin.qq.com/s?sn={sn}"
 
             ignore_keys = {
-                "chksm", "scene", "subscene", "sessionid", "key", "pass_ticket",
+                "scene", "subscene", "sessionid", "key", "pass_ticket",
                 "uin", "devicetype", "version", "x5", "src", "asc", "clicktime",
                 "enterid", "rd2exitd", "sharer_sharetime", "sharer_shareid", "item_show_type"
             }

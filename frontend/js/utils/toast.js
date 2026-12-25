@@ -28,7 +28,7 @@ const Toast = {
         const toast = document.createElement('div');
         toast.className = `toast toast-${type}`;
         
-        const defaultTitles = { success: 'SUCCESS', error: 'ERROR', warning: 'WARNING', info: 'SYSTEM' };
+        const defaultTitles = { success: '操作成功', error: '出错了', warning: '请注意', info: '系统提示' };
         const displayTitle = title || defaultTitles[type] || 'SYSTEM';
         const titleHtml = `<div class="toast-title">${displayTitle}</div>`;
         const progressHtml = duration > 0 ? `<div class="toast-progress toast-progress-${type}" style="animation-duration: ${duration}ms;"></div>` : '';

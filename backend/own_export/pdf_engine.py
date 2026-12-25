@@ -38,10 +38,11 @@ def find_system_browser() -> Optional[str]:
     return None
 
 
-# 打印专用样式：A4 边距、避免分页截断图片/标题
+# 打印专用样式：A4 边距、纯白去卡片阴影、避免分页截断图片/标题
 _PRINT_CSS = """
 @page { margin: 15mm 12mm; size: A4; }
-body { padding: 0; background: #fff !important; color: #1f2937 !important; }
+body { padding: 0 !important; background: #fff !important; color: rgba(0,0,0,0.9) !important; }
+main.wx-article { max-width: 100% !important; padding: 0 !important; margin: 0 auto !important; border-radius: 0 !important; box-shadow: none !important; background: #fff !important; }
 img, video { page-break-inside: avoid; break-inside: avoid; }
 h1, h2, h3, h4, h5, h6 { page-break-after: avoid; break-after: avoid; }
 pre, blockquote, table { page-break-inside: avoid; break-inside: avoid; }

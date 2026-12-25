@@ -185,7 +185,20 @@ def _normalize_item(raw: Dict[str, Any], default_author: str = "") -> Optional[D
         or raw.get("looking")
     )
 
-    return {
+    raw_albums = raw.get("albums")
+    albums: List[Dict[str, str]] = []
+    if isinstance(raw_albums, list):
+        seen_aid = set()
+        for alb in raw_albums:
+            if isinstance(alb, dict):
+                aid = str(alb.get("id") or alb.get("album_id") or "").strip()
+                atitle = str(alb.get("title") or "").strip()
+                aurl = str(alb.get("url") or "").strip()
+                if (aid or atitle) and (aid or atitle) not in seen_aid:
+                    seen_aid.add(aid or atitle)
+                    albums.append({"id": aid or atitle, "title": atitle or aid, "url": aurl})
+
+    item = {
         "title": title,
         "link": link,
         "cover": cover,
@@ -199,6 +212,9 @@ def _normalize_item(raw: Dict[str, Any], default_author: str = "") -> Optional[D
         "item_show_type": int(raw.get("item_show_type", 0) or 0),
         "id": art_id,
     }
+    if albums:
+        item["albums"] = albums
+    return item
 
 
 def parse_articles_from_json(content: str) -> Tuple[List[Dict[str, Any]], str]:
@@ -379,27 +395,69 @@ def import_articles_data(
                 sid = norm.split("/s/", 1)[1].split("?")[0].strip("/")
                 if sid:
                     return "s:" + sid.replace("~", "_")
+            # 长链去重忽略 chksm 差异（仅用 __biz/mid/idx/sn 判重，保留完整 link 里的 chksm 防验证码）
+            from urllib.parse import urlparse, parse_qs
+            p = urlparse(norm)
+            q = parse_qs(p.query)
+            if q.get("__biz") and q.get("mid"):
+                return f"l:{q['__biz'][0]}:{q['mid'][0]}:{(q.get('idx') or ['1'])[0]}"
             return "u:" + norm
         return "t:" + (a.get("title") or "").strip()
 
-    seen_keys = set()
-    merged = []
+    def _merge_album_tags(dst: Dict[str, Any], src: Dict[str, Any]) -> None:
+        """合并两篇文章记录的 albums 标签（按 id/title 去重）并补齐缺失的互动/元数据字段"""
+        merged_albs: List[Dict[str, str]] = []
+        seen_alb = set()
+        for alb in (dst.get("albums") or []) + (src.get("albums") or []):
+            if not isinstance(alb, dict):
+                continue
+            aid = str(alb.get("id") or alb.get("album_id") or alb.get("title") or "").strip()
+            if not aid or aid in seen_alb:
+                continue
+            seen_alb.add(aid)
+            merged_albs.append({
+                "id": aid,
+                "title": str(alb.get("title") or aid).strip(),
+                "url": str(alb.get("url") or "").strip(),
+            })
+        if merged_albs:
+            dst["albums"] = merged_albs
+        # 保留已有文章中更有价值的字段（如微信读书的 reviewId / 阅读数 / 点赞数 / 封面 / 摘要 / 时间）
+        for num_k in ("read_num", "like_num", "looking_num", "update_time"):
+            if not dst.get(num_k) and src.get(num_k):
+                dst[num_k] = src[num_k]
+        for str_k in ("cover", "digest", "id"):
+            if not dst.get(str_k) and src.get(str_k):
+                dst[str_k] = src[str_k]
 
-    # 新导入的文章优先
+    # 先放入历史已有文章（保留原有 reviewId、阅读/点赞数据与短链），再合入新导入文章：
+    # 微信读书同步的是短链 (/s/xxx)，合集接口返回的是长链 (?__biz=...&mid=...)，
+    # 因此除链接去重外，同号内完全同标题的文章也会识别为同一篇并合并 albums 标签，避免列表出现重复条目。
+    by_key: Dict[str, Dict[str, Any]] = {}
+    by_title: Dict[str, Dict[str, Any]] = {}
+    merged: List[Dict[str, Any]] = []
+
+    for a in existing_articles:
+        k = _merge_key(a)
+        if k not in by_key:
+            by_key[k] = a
+            t_norm = (a.get("title") or "").strip().lower()
+            if t_norm and t_norm not in by_title:
+                by_title[t_norm] = a
+            merged.append(a)
+
     for a in articles:
-        # 补全作者
         if not a.get("author"):
             a["author"] = final_nickname
         k = _merge_key(a)
-        if k not in seen_keys:
-            seen_keys.add(k)
-            merged.append(a)
-
-    # 历史已有且未重复的追加
-    for a in existing_articles:
-        k = _merge_key(a)
-        if k not in seen_keys:
-            seen_keys.add(k)
+        t_norm = (a.get("title") or "").strip().lower()
+        target_exist = by_key.get(k) or (by_title.get(t_norm) if t_norm else None)
+        if target_exist is not None:
+            _merge_album_tags(target_exist, a)
+        else:
+            by_key[k] = a
+            if t_norm and t_norm not in by_title:
+                by_title[t_norm] = a
             merged.append(a)
 
     # 按发布时间从新到旧排序

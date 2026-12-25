@@ -91,10 +91,10 @@
                     <h4 style="margin:0 0 8px;font-size:16px;color:#1d1d1f;font-weight:700;">已成功激活永久授权</h4>
                     <p style="margin:0 0 16px;font-size:13px;color:#515154;line-height:1.6;">
                         您正在使用的是<b>「博萃 · 微信公众号文章出版归档」</b>全功能授权版。<br>
-                        授权密钥：<code style="background:#f3f4f6;padding:2px 8px;border-radius:4px;color:#059669;font-weight:700;">1588</code>（永久有效）
+                        授权状态：<span style="background:#ecfdf5;padding:2px 8px;border-radius:4px;color:#059669;font-weight:700;">永久有效</span>
                     </p>
-                    <div style="display:inline-block;padding:8px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;margin-bottom:12px;box-shadow:0 2px 8px rgba(0,0,0,0.04);">
-                        <img src="/assets/wechat_qr.png" alt="微信公众号【艺杯羹】" style="width:140px;height:140px;display:block;border-radius:4px;object-fit:cover;">
+                    <div style="display:inline-block;padding:8px;background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;margin-bottom:12px;box-shadow:0 2px 8px rgba(0,0,0,0.04);max-width:100%;box-sizing:border-box;">
+                        <img src="/assets/wechat_qr.png" alt="微信公众号【艺杯羹】" style="width:100%;max-width:340px;height:auto;display:block;border-radius:6px;">
                     </div>
                     <div style="font-size:12px;color:#6b7280;">微信公众号：<b>艺杯羹</b> · 专注实用高效桌面工具</div>
                 </div>
@@ -104,8 +104,8 @@
                         欢迎使用<b>「博萃 · 微信公众号文章出版归档」</b>！<br>
                         首次使用导出推文功能，只需输入免费授权密钥即可解锁。
                     </div>
-                    <div style="display:inline-block;padding:10px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.06);margin-bottom:12px;">
-                        <img src="/assets/wechat_qr.png" alt="微信公众号【艺杯羹】" style="width:160px;height:160px;display:block;border-radius:4px;object-fit:cover;">
+                    <div style="display:inline-block;padding:8px;background:#ffffff;border:1px solid #e5e7eb;border-radius:10px;box-shadow:0 4px 12px rgba(0,0,0,0.06);margin-bottom:12px;max-width:100%;box-sizing:border-box;">
+                        <img src="/assets/wechat_qr.png" alt="微信公众号【艺杯羹】" style="width:100%;max-width:360px;height:auto;display:block;border-radius:6px;">
                     </div>
                     <div style="font-size:13px;color:#4b5563;line-height:1.8;margin-bottom:16px;">
                         使用手机微信扫码关注公众号 <b>【艺杯羹】</b><br>

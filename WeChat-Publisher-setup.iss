@@ -30,9 +30,9 @@ DefaultGroupName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ; 安装包图标（由官方横幅 Logo 左侧图标裁剪生成）
 SetupIconFile=logo.ico
-; 输出位置与文件名：dist\WeChat-Publisher-Setup-v1.0.6.exe
+; 输出位置与文件名：dist\WeChat-Publisher-Windows-Setup-v1.0.6.exe
 OutputDir=dist
-OutputBaseFilename=WeChat-Publisher-Setup-v{#MyAppVersion}
+OutputBaseFilename=WeChat-Publisher-Windows-Setup-v{#MyAppVersion}
 ; 固实压缩 + LZMA2 最高压缩率，把 300 多个运行时文件压到最小
 Compression=lzma2/max
 SolidCompression=yes

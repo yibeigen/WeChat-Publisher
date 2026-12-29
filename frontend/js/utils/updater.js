@@ -115,9 +115,19 @@
                 </div>`;
         }
 
+        const isWindows = String(info.platform || "").toLowerCase() === "windows"
+            || (!info.platform && /win/i.test(navigator.platform || ""));
+        const isExe = /\.exe$/i.test(assetName);
+        const isInstalled = !!info.is_installed;
+        const assetLabel = isWindows
+            ? (isExe ? "Windows 安装版（.exe，推荐优先下载）" : "Windows 便携版（.zip）")
+            : "当前平台安装包";
+
         const assetRow = hasUpdate && assetName ? `
-            <div style="margin-top:10px;font-size:12.5px;color:${TEXT_SUB};">
-                匹配安装包：<b style="color:${TEXT_MAIN};">${escapeHtml(assetName)}</b>${assetSize ? `（${escapeHtml(assetSize)}）` : ""}
+            <div style="margin-top:10px;padding:9px 12px;border-radius:8px;background:${BG_SOFT};border:1px solid ${BORDER};font-size:12.5px;color:${TEXT_SUB};line-height:1.6;">
+                <div>${escapeHtml(assetLabel)}：<b style="color:${TEXT_MAIN};">${escapeHtml(assetName)}</b>${assetSize ? `（${escapeHtml(assetSize)}）` : ""}</div>
+                ${isWindows && isExe && !isInstalled ? `<div style="margin-top:4px;color:#92400e;">提示：当前为绿色版，推荐改用 <b>Windows 安装版（.exe）</b> 方便以后直接双击升级；迁移时将原目录的 <code>data/</code> 复制到新安装目录即可保留数据。</div>` : ""}
+                ${isWindows && !isExe ? `<div style="margin-top:4px;color:#92400e;">提示：如需更省心的升级体验，可点击「前往 GitHub ↗」优先下载带 <b>Windows / Setup</b> 的 <b>.exe 安装版</b>。</div>` : ""}
             </div>` : "";
 
         const notesSection = hasUpdate ? `
@@ -125,6 +135,12 @@
                 <div style="font-size:12.5px;font-weight:700;color:${TEXT_MAIN};margin-bottom:6px;">更新日志</div>
                 <pre style="margin:0;padding:10px 12px;max-height:220px;overflow-y:auto;background:${BG_SOFT};border:1px solid ${BORDER};border-radius:8px;font-size:12.5px;line-height:1.6;color:${TEXT_MAIN};white-space:pre-wrap;word-break:break-word;font-family:inherit;">${notesHtml}</pre>
             </div>` : "";
+
+        const doneTipText = isExe
+            ? (isInstalled
+                ? "下载完成！点击「立即安装更新」将启动 Windows 安装程序并自动覆盖升级（自动保留 data 数据目录）。"
+                : "下载完成！点击「立即安装更新」按向导安装 Windows 安装版；如从绿色版迁移，记得把旧目录的 data/ 复制到新安装目录。")
+            : "下载完成！点击「打开更新文件夹」手动解压或运行安装程序覆盖更新（升级时不会覆盖你的 data 数据目录）。";
 
         const progressSection = `
             <div id="updater-progress-box" style="display:none;margin-top:14px;">
@@ -136,7 +152,7 @@
                     <div id="updater-progress-bar" style="height:100%;width:0%;background:#2563eb;transition:width .25s ease;"></div>
                 </div>
                 <div id="updater-done-tip" style="display:none;margin-top:8px;font-size:12px;color:#065f46;line-height:1.6;">
-                    下载完成！点击「打开更新文件夹」手动解压或运行安装程序覆盖更新（升级时不会覆盖你的 data 数据目录）。
+                    ${escapeHtml(doneTipText)}
                 </div>
             </div>`;
 
@@ -145,8 +161,9 @@
             <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" onclick="Modal.close()">稍后再说</button>
             <a href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener noreferrer"
                class="archive-btn archive-btn-secondary archive-btn-sm" style="text-decoration:none;">前往 GitHub ↗</a>
-            ${hasUpdate && downloadUrl ? `<button type="button" id="updater-download-btn" class="archive-btn archive-btn-primary archive-btn-sm">下载更新包</button>` : ""}
-            <button type="button" id="updater-open-folder-btn" class="archive-btn archive-btn-primary archive-btn-sm" style="display:none;">打开更新文件夹</button>
+            ${hasUpdate && downloadUrl ? `<button type="button" id="updater-download-btn" class="archive-btn archive-btn-primary archive-btn-sm">${isExe ? "下载 Windows 安装版" : "下载更新包"}</button>` : ""}
+            <button type="button" id="updater-open-folder-btn" class="archive-btn archive-btn-secondary archive-btn-sm" style="display:none;">打开更新文件夹</button>
+            ${isExe ? `<button type="button" id="updater-install-btn" class="archive-btn archive-btn-primary archive-btn-sm" style="display:none;">立即安装更新</button>` : ""}
         `;
 
         Modal.open({
@@ -163,6 +180,7 @@
             onOpen: function () {
                 const dlBtn = document.getElementById("updater-download-btn");
                 const openBtn = document.getElementById("updater-open-folder-btn");
+                const installBtn = document.getElementById("updater-install-btn");
                 const skipBtn = document.getElementById("updater-skip-btn");
 
                 if (skipBtn && hasUpdate && latVer) {
@@ -183,9 +201,37 @@
                     });
                 }
 
+                if (installBtn) {
+                    installBtn.addEventListener("click", async function () {
+                        installBtn.disabled = true;
+                        installBtn.textContent = "正在启动安装程序…";
+                        try {
+                            const res = await fetch("/api/version/launch-installer", { method: "POST" });
+                            const d = await res.json().catch(() => ({}));
+                            if (!res.ok || d.error) {
+                                installBtn.disabled = false;
+                                installBtn.textContent = "立即安装更新";
+                                showToast(d.error || "启动安装包失败，请打开更新文件夹手动运行", "error");
+                                return;
+                            }
+                            if (d.will_exit) {
+                                installBtn.textContent = "已启动安装程序";
+                                showToast("正在启动 Windows 安装程序，当前窗口即将自动关闭以完成升级…", "success", 5000);
+                            } else {
+                                installBtn.textContent = "安装程序已启动";
+                                showToast("已打开 Windows 安装程序，请按向导完成安装", "success", 5000);
+                            }
+                        } catch (e) {
+                            installBtn.disabled = false;
+                            installBtn.textContent = "立即安装更新";
+                            showToast("启动安装包失败，请打开更新文件夹手动运行", "error");
+                        }
+                    });
+                }
+
                 if (dlBtn && downloadUrl) {
                     dlBtn.addEventListener("click", function () {
-                        startDownload(downloadUrl);
+                        startDownload(downloadUrl, isExe);
                     });
                 }
             },
@@ -193,9 +239,10 @@
         });
     }
 
-    async function startDownload(url) {
+    async function startDownload(url, isExe) {
         const dlBtn = document.getElementById("updater-download-btn");
         const openBtn = document.getElementById("updater-open-folder-btn");
+        const installBtn = document.getElementById("updater-install-btn");
         const box = document.getElementById("updater-progress-box");
         const bar = document.getElementById("updater-progress-bar");
         const pctEl = document.getElementById("updater-progress-pct");
@@ -252,8 +299,15 @@
                     if (textEl) textEl.textContent = "更新包下载完成";
                     if (doneTip) doneTip.style.display = "block";
                     if (dlBtn) dlBtn.style.display = "none";
-                    if (openBtn) openBtn.style.display = "";
-                    showToast("更新包下载完成，点击「打开更新文件夹」安装", "success");
+                    if (openBtn) {
+                        openBtn.style.display = "";
+                        if (!isExe) openBtn.className = "archive-btn archive-btn-primary archive-btn-sm";
+                    }
+                    if (installBtn && isExe) installBtn.style.display = "";
+                    showToast(
+                        isExe ? "Windows 安装版下载完成，点击「立即安装更新」开始安装" : "更新包下载完成，点击「打开更新文件夹」安装",
+                        "success"
+                    );
                 } else if (st.status === "error") {
                     stopProgressPolling();
                     if (textEl) textEl.textContent = "下载失败：" + (st.error || "未知错误");

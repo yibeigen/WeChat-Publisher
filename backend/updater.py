@@ -6,9 +6,12 @@
 import os
 import re
 import sys
+import html
+import json
 import time
 import platform
 import threading
+import subprocess
 from urllib.parse import urlparse
 import requests
 from pathlib import Path
@@ -24,8 +27,8 @@ GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"
 GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
-# 检查结果内存缓存（10 分钟），避免频繁刷新触发 GitHub API 403/429 限频
-_CHECK_CACHE_TTL = 600
+# 检查结果缓存（内存 + 本地文件，30 分钟），避免重启/刷新频繁触发 GitHub API 403/429 限频
+_CHECK_CACHE_TTL = 1800
 _check_cache = {"ts": 0.0, "payload": None}
 _check_lock = threading.Lock()
 
@@ -91,33 +94,62 @@ def _get_arch_keyword() -> str:
     return "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
 
 
+def _is_installed_windows() -> bool:
+    """判断当前 Windows 程序是否为 Inno Setup 安装版（同目录存在 unins000.exe）"""
+    if sys.platform != "win32":
+        return False
+    try:
+        return (app_dir() / "unins000.exe").is_file()
+    except Exception:
+        return False
+
+
 def _pick_asset(assets: list, platform_kw: str, variant_kw: str, arch_kw: str) -> tuple[str, int, str]:
     """从 Release 资产里挑出最合适当前平台的那个包，返回 (下载地址, 文件大小, 文件名)。
 
     打分规则（分数高者胜出）：
-        - 必须包含平台关键词，否则直接跳过；
-        - 包含变体关键词（Lite / Full）+4；
-        - macOS 下包含当前架构（arm64 / x86_64）+2；
-        - zip 比 dmg / exe +1（免安装便携包解压即可用）。
+        - Windows：兼容 WeChat-Publisher-Setup-*.exe 与 WeChat-Publisher-Windows-Setup-*.exe，
+          优先推荐 .exe 安装包（+5），其次包含 Windows 关键词的 .zip 便携包（+1）；
+        - macOS / Linux：必须包含平台关键词，变体（Lite/Full）+4，架构 +2，zip +1。
     """
     best_url, best_size, best_name, best_score = "", 0, "", -1
-    for asset in assets:
-        name = asset.get("name", "")
-        if platform_kw not in name:
-            continue
+    is_win = platform_kw.lower() == "windows"
 
-        score = 0
-        if variant_kw in name:
-            score += 4
-        if arch_kw and arch_kw in name:
-            score += 2
-        if name.lower().endswith(".zip"):
-            score += 1
+    for asset in assets:
+        name = str(asset.get("name", "") or "")
+        name_l = name.lower()
+
+        if is_win:
+            if "macos" in name_l or "linux" in name_l or name_l.endswith(".dmg"):
+                continue
+            is_setup_exe = name_l.endswith(".exe") and "setup" in name_l
+            is_win_named = "windows" in name_l
+            if not (is_setup_exe or is_win_named):
+                continue
+
+            score = 0
+            if is_setup_exe:
+                score += 5
+            if is_win_named:
+                score += 1
+            if name_l.endswith(".zip"):
+                score += 1
+        else:
+            if platform_kw not in name:
+                continue
+
+            score = 0
+            if variant_kw in name:
+                score += 4
+            if arch_kw and arch_kw in name:
+                score += 2
+            if name_l.endswith(".zip"):
+                score += 1
 
         if score > best_score:
             best_score = score
             best_url = asset.get("browser_download_url", "")
-            best_size = asset.get("size", 0)
+            best_size = int(asset.get("size", 0) or 0)
             best_name = name
 
     return best_url, best_size, best_name
@@ -149,18 +181,117 @@ def _updates_dir() -> Path:
     return d
 
 
+def _cache_file() -> Path:
+    return _updates_dir() / "_check_cache.json"
+
+
+def _load_disk_cache() -> tuple[float, dict | None]:
+    try:
+        p = _cache_file()
+        if not p.is_file():
+            return 0.0, None
+        data = json.loads(p.read_text(encoding="utf-8"))
+        ts = float(data.get("ts", 0) or 0)
+        payload = data.get("payload")
+        if isinstance(payload, dict) and payload.get("latest_version"):
+            return ts, payload
+    except Exception:
+        pass
+    return 0.0, None
+
+
+def _save_disk_cache(ts: float, payload: dict) -> None:
+    try:
+        _cache_file().write_text(
+            json.dumps({"ts": ts, "payload": payload}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def _parse_size_text(size_text: str) -> int:
+    """把 GitHub expanded_assets 里的 '44.6 MB' 转为字节数（估算）"""
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB)", size_text or "", re.I)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = m.group(2).upper()
+    mult = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}.get(unit, 1)
+    return int(val * mult)
+
+
+def _fetch_assets_from_expanded_html(raw_tag: str, proxies: dict | None) -> list[dict]:
+    """不走 REST API，直接抓取 GitHub releases/expanded_assets/<tag> 片段解析真实安装包列表"""
+    url = f"{GITHUB_RELEASES_URL}/expanded_assets/{raw_tag}"
+    try:
+        resp = requests.get(
+            url,
+            timeout=10,
+            proxies=proxies,
+            headers={"User-Agent": f"wechat-mp-tools/{APP_VERSION}"},
+        )
+        if resp.status_code != 200:
+            return []
+        text = resp.text or ""
+        assets = []
+        seen = set()
+        # 按 <li> 分段抓取每个资产的下载链接与体积
+        blocks = re.split(r"<li\b[^>]*>", text)
+        for block in blocks:
+            m = re.search(
+                r'href="(/[^"]+/releases/download/[^"]+)"',
+                block,
+            )
+            if not m:
+                continue
+            rel_path = html.unescape(m.group(1))
+            if rel_path in seen:
+                continue
+            seen.add(rel_path)
+            name = Path(urlparse(rel_path).path).name
+            if not name:
+                continue
+            size_m = re.search(r">([0-9]+(?:\.[0-9]+)?\s*(?:B|KB|MB|GB))<", block, re.I)
+            size_bytes = _parse_size_text(size_m.group(1)) if size_m else 0
+            assets.append({
+                "name": name,
+                "size": size_bytes,
+                "browser_download_url": f"https://github.com{rel_path}",
+            })
+        return assets
+    except Exception:
+        return []
+
+
+def _enrich_payload(payload: dict) -> dict:
+    """补充当前客户端平台与安装形态信息（不缓存，每次实时返回）"""
+    return {
+        **payload,
+        "current_version": APP_VERSION,
+        "platform": _get_platform_keyword(),
+        "is_installed": _is_installed_windows(),
+        "has_update": _compare_versions(APP_VERSION, str(payload.get("latest_version", "") or "")),
+    }
+
+
 @updater_bp.route('/api/version/info', methods=['GET'])
 def version_info():
     """本地版本信息（不请求 GitHub，瞬时返回）"""
     return jsonify({
         "current_version": APP_VERSION,
+        "platform": _get_platform_keyword(),
+        "is_installed": _is_installed_windows(),
         "repo_url": GITHUB_REPO_URL,
         "releases_url": GITHUB_RELEASES_URL,
     })
 
 
 def _fallback_latest_from_redirect(proxies: dict | None) -> dict | None:
-    """GitHub API 被限流 (403/429) 时的兜底：访问 releases/latest 解析 302 Location 里的 tag"""
+    """GitHub API 被限流 (403/429) 时的兜底：
+    1) 访问 releases/latest 解析 302 Location 拿到最新 tag；
+    2) 访问 expanded_assets/<tag> 网页接口（不吃 REST API 限流）解析真实安装包。
+    """
     try:
         resp = requests.get(
             f"{GITHUB_RELEASES_URL}/latest",
@@ -171,36 +302,58 @@ def _fallback_latest_from_redirect(proxies: dict | None) -> dict | None:
         )
         loc = resp.headers.get("Location", "")
         m = re.search(r"/releases/tag/([^/?#]+)", loc)
-        if m:
-            tag = m.group(1).lstrip("v").strip()
-            return {
-                "has_update": _compare_versions(APP_VERSION, tag),
-                "current_version": APP_VERSION,
-                "latest_version": tag,
-                "release_url": loc if loc.startswith("http") else f"https://github.com{loc}",
-                "releases_url": GITHUB_RELEASES_URL,
-                "download_url": "",
-                "asset_name": "",
-                "asset_size": 0,
-                "release_notes": "（GitHub API 当前限流，仅获取到最新版本号，请点击「前往 GitHub ↗」查看更新日志并下载安装包。）",
-                "published_at": "",
-            }
+        if not m:
+            return None
+        raw_tag = m.group(1).strip()
+        tag = raw_tag.lstrip("v").strip()
+
+        assets = _fetch_assets_from_expanded_html(raw_tag, proxies)
+        platform_kw = _get_platform_keyword()
+        variant_kw = _get_variant_keyword()
+        arch_kw = _get_arch_keyword()
+        download_url, asset_size, asset_name = _pick_asset(
+            assets, platform_kw, variant_kw, arch_kw
+        )
+
+        notes = (
+            "（GitHub API 当前限流，已自动获取到安装包，可直接点击下方「下载更新包」；完整更新日志请点击「前往 GitHub ↗」查看。）"
+            if download_url
+            else "（GitHub API 当前限流，仅获取到最新版本号，请点击「前往 GitHub ↗」查看更新日志并下载安装包。）"
+        )
+        return {
+            "has_update": _compare_versions(APP_VERSION, tag),
+            "current_version": APP_VERSION,
+            "latest_version": tag,
+            "release_url": loc if loc.startswith("http") else f"https://github.com{loc}",
+            "releases_url": GITHUB_RELEASES_URL,
+            "download_url": download_url,
+            "asset_name": asset_name,
+            "asset_size": asset_size,
+            "release_notes": notes,
+            "published_at": "",
+            "fallback": True,
+        }
     except Exception:
-        pass
-    return None
+        return None
 
 
 @updater_bp.route('/api/version/check', methods=['GET'])
 def check_update():
-    """检查是否有新版本（默认 10 分钟内存缓存，传 ?force=1 可强制刷新）"""
+    """检查是否有新版本（默认 30 分钟内存+文件缓存，传 ?force=1 可强制刷新）"""
     force = request.args.get("force", "").strip().lower() in ("1", "true", "yes")
     now = time.time()
 
     if not force:
         with _check_lock:
             cached = _check_cache.get("payload")
-            if cached and (now - _check_cache.get("ts", 0)) < _CHECK_CACHE_TTL:
-                return jsonify({**cached, "cached": True})
+            cached_ts = _check_cache.get("ts", 0.0)
+            if not cached:
+                cached_ts, cached = _load_disk_cache()
+                if cached:
+                    _check_cache["ts"] = cached_ts
+                    _check_cache["payload"] = cached
+            if cached and (now - cached_ts) < _CHECK_CACHE_TTL:
+                return jsonify({**_enrich_payload(cached), "cached": True})
 
     proxies = get_proxies_dict()
     try:
@@ -215,14 +368,15 @@ def check_update():
                 with _check_lock:
                     _check_cache["ts"] = now
                     _check_cache["payload"] = fallback
-                return jsonify({**fallback, "cached": False})
+                    _save_disk_cache(now, fallback)
+                return jsonify({**_enrich_payload(fallback), "cached": False})
         resp.raise_for_status()
         data = resp.json()
 
         tag = data.get("tag_name", "").lstrip("v").strip()
         has_update = _compare_versions(APP_VERSION, tag)
 
-        # 匹配当前平台的下载链接（按 平台 + 变体 + 架构 综合打分挑选）
+        # 匹配当前平台的下载链接（Windows 优先 Setup.exe，macOS 按 变体 + 架构 打分）
         platform_kw = _get_platform_keyword()
         variant_kw = _get_variant_keyword()
         arch_kw = _get_arch_keyword()
@@ -245,8 +399,9 @@ def check_update():
         with _check_lock:
             _check_cache["ts"] = now
             _check_cache["payload"] = payload
+            _save_disk_cache(now, payload)
 
-        return jsonify({**payload, "cached": False})
+        return jsonify({**_enrich_payload(payload), "cached": False})
 
     except requests.RequestException as e:
         error_msg = f"检查更新失败：{str(e)}"
@@ -347,7 +502,6 @@ def open_update_folder():
     if save_path and os.path.isfile(save_path):
         folder = os.path.dirname(save_path)
 
-    import subprocess
     if sys.platform == "darwin":
         subprocess.run(["open", folder], check=False)
     elif sys.platform == "win32":
@@ -356,3 +510,47 @@ def open_update_folder():
         subprocess.run(["xdg-open", folder], check=False)
 
     return jsonify({"success": True, "path": folder})
+
+
+@updater_bp.route('/api/version/launch-installer', methods=['POST'])
+def launch_installer():
+    """启动刚刚下载到 updates/ 目录下的 Windows 安装包（.exe）"""
+    if sys.platform != "win32":
+        return jsonify({"error": "仅支持在 Windows 下直接运行安装包"}), 400
+
+    with _download_lock:
+        status = _download_state.get("status", "")
+        save_path = _download_state.get("save_path", "")
+
+    if status != "done" or not save_path:
+        return jsonify({"error": "尚未完成安装包下载"}), 400
+
+    try:
+        updates_root = _updates_dir().resolve()
+        target = Path(save_path).resolve()
+        if updates_root not in target.parents or not target.is_file() or target.suffix.lower() != ".exe":
+            return jsonify({"error": "安装包路径校验未通过，请打开更新文件夹手动安装"}), 400
+    except Exception:
+        return jsonify({"error": "安装包路径校验失败"}), 400
+
+    is_installed = _is_installed_windows()
+    try:
+        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([str(target)], close_fds=True, creationflags=creationflags)
+    except Exception as e:
+        return jsonify({"error": f"启动安装包失败：{e}"}), 500
+
+    # 安装版升级时短暂延迟后优雅退出，避免旧进程占用 WeChat-Publisher.exe 导致覆盖失败
+    will_exit = bool(is_installed and getattr(sys, "frozen", False))
+    if will_exit:
+        def _exit_later():
+            time.sleep(1.0)
+            os._exit(0)
+        threading.Thread(target=_exit_later, daemon=True).start()
+
+    return jsonify({
+        "success": True,
+        "launched": target.name,
+        "is_installed": is_installed,
+        "will_exit": will_exit,
+    })

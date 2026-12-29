@@ -8,7 +8,7 @@
   "use strict";
 
   const REPO = "yibeigen/WeChat-Publisher";
-  const DEFAULT_VERSION = "1.0.4";
+  const DEFAULT_VERSION = "1.0.6";
   const API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
   const RELEASES_URL = `https://github.com/${REPO}/releases`;
 
@@ -284,7 +284,7 @@
     }
   });
 
-  /* ── GitHub Releases 动态信息增强（失败时静默使用内置 v1.0.4 链接）─ */
+  /* ── GitHub Releases 动态信息增强（失败时静默使用内置 v1.0.6 链接）─ */
   function formatBytes(bytes) {
     if (!bytes || bytes <= 0) return "";
     const mb = bytes / (1024 * 1024);

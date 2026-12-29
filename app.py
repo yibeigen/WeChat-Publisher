@@ -93,6 +93,9 @@ rss_scheduler.start()
 
 @app.route("/favicon.ico")
 def favicon():
+    ico_path = Path(app.static_folder) / "assets" / "favicon.ico"
+    if ico_path.exists():
+        return send_from_directory(str(ico_path.parent), "favicon.ico", mimetype="image/vnd.microsoft.icon")
     return ("", 204)
 
 @app.route("/")
@@ -165,6 +168,7 @@ def main():
     print("  👨‍💻 作者：艺杯羹 (@yibeigen)")
     print("  ⭐ GitHub：https://github.com/yibeigen/WeChat-Publisher")
     print("  💬 个人微信：peace-83　｜　公众号：艺杯羹（回复「文章」获取密钥）")
+    print("  🛠️ 定制开发 / 全量数据代采 / 工具二开：微信 peace-83（备注：博萃定制）")
     print("-" * 56)
     print("  如果觉得好用，欢迎去 GitHub 点个 Star 支持一下 ^_^")
     print("=" * 56)

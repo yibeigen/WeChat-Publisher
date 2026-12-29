@@ -253,6 +253,7 @@ def write_readme(dist_dir: Path) -> Path:
 - GitHub 仓库：https://github.com/yibeigen/WeChat-Publisher
 - 微信公众号：艺杯羹（微信搜一搜「艺杯羹」）
 - 个人站点：https://yibeigen.cn/
+- 定制开发 / 全量数据代采 / 工具二开：微信 peace-83（备注：博萃定制）
 
 【安装步骤】
 1. 双击打开 dmg 镜像，把「WeChat-Publisher.app」拖进「应用程序」文件夹。

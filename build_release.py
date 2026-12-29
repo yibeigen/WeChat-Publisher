@@ -107,6 +107,10 @@ def main():
     for h in hidden_imports:
         hidden_args.extend(["--hidden-import", h])
 
+    icon_file = project_root / "logo.ico"
+    if not icon_file.exists():
+        raise FileNotFoundError(f"未找到应用图标文件: {icon_file}")
+
     cmd_args = [
         str(project_root / "app.py"),
         "--name", app_name,
@@ -114,6 +118,7 @@ def main():
         "--clean",
         "--noconfirm",
         "--console",  # 保留控制台以便用户查看服务运行状态与访问链接
+        "--icon", str(icon_file),
     ] + data_args + hidden_args
 
     print(f"[*] 执行 PyInstaller 编译...")
@@ -149,6 +154,7 @@ def main():
 - GitHub 仓库：https://github.com/yibeigen/WeChat-Publisher
 - 微信公众号：艺杯羹（微信搜一搜「艺杯羹」）
 - 个人站点：https://yibeigen.cn/
+- 定制开发 / 全量数据代采 / 工具二开：微信 peace-83（备注：博萃定制）
 
 【快速使用】
 1. 双击运行当前目录下的「WeChat-Publisher.exe」或「双击启动.bat」。

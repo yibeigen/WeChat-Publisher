@@ -32,6 +32,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=['E:/Tools/Web/WeChat-Publisher/logo.ico'],
 )
 coll = COLLECT(
     exe,

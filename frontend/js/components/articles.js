@@ -34,8 +34,15 @@
     let isLoadingAll = false;     // 是否正在全量加载
     let loadAbortFlag = false;    // 用户切换账号时中断加载循环
     let loadInterrupted = false;  // 上次全量加载是否因限频/网络中断（决定按钮是"继续"还是"重来"）
+    let nextLoadOffset = 0;       // 微信读书真实翻页游标（按群发槽位推进，不能用 allArticles.length 替代）
     let sortOldestFirst = false;  // 排序方向（默认从新到旧）
     let selectedAlbumId = "";     // 当前合集筛选（""=全部文章 / "__none__"=未归入合集 / 具体合集 id）
+    let selectedDateFilter = "";  // 当前时间筛选（""=全部 / "year:2026" / "days:365" / "custom"）
+    let customDateFrom = "";      // 自定义筛选起始日期 YYYY-MM-DD
+    let customDateTo = "";        // 自定义筛选结束日期 YYYY-MM-DD
+    let lastBatchInputArticles = []; // 最近一次批量导出的输入文章快照（用于失败篇目一键重试）
+    let lastBatchFormats = [];       // 最近一次批量导出选中的格式列表
+    let lastFailedArticles = [];     // 最近一次批量导出失败的文章对象列表
     let exportTimer = null;       // 导出任务轮询定时器
     let currentTaskId = null;     // 当前导出任务 id（停止按钮用）
     // 通道模式：2026-10-21 起 MMTLS 原生直连已下线，固定使用微信读书通道（weread）。
@@ -177,6 +184,10 @@
         const imgSel = document.getElementById("image-mode");
         if (selectHasOption(imgSel, prefs.imageMode)) imgSel.value = prefs.imageMode;
 
+        // 2.5) 文件命名模式（日期_标题 / 序号_标题 / 纯标题）
+        const nameSel = document.getElementById("naming-mode");
+        if (selectHasOption(nameSel, prefs.namingMode)) nameSel.value = prefs.namingMode;
+
         // 3) 排序方向（从新到旧 / 从旧到新）
         const sortSel = document.getElementById("sort-order-select");
         if (selectHasOption(sortSel, prefs.sortOrder)) {
@@ -193,79 +204,93 @@
 
         container.innerHTML = `
             <!-- 顶部账号指令栏：选号 + 同步 + 合集采集，右侧轻量展示微信读书态 -->
-            <div class="archive-section-card" style="padding:18px 22px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
-                    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1;min-width:280px;">
-                        <select id="account-select" class="archive-input" style="max-width:280px;min-width:210px;height:38px;">
+            <div class="archive-section-card" style="padding:16px 20px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <select id="account-select" class="archive-input" style="max-width:240px;min-width:170px;height:36px;">
                             <option value="">加载公众号列表中…</option>
                         </select>
-                        <button id="load-all-btn" class="archive-btn archive-btn-primary">同步最新推文</button>
-                        <button id="import-album-btn" class="archive-btn archive-btn-soft-accent" title="粘贴微信公众号合集链接或合集内任意一篇文章链接，免登录全量采集并按合集归类">按合集采集</button>
+                        <button id="load-all-btn" class="archive-btn archive-btn-primary" style="height:36px;">同步最新推文</button>
+                        <button id="import-album-btn" class="archive-btn archive-btn-soft-accent" style="height:36px;" title="粘贴微信公众号合集链接或合集内任意一篇文章链接，免登录全量采集并按合集归类">按合集采集</button>
+                        <button id="import-articles-btn" class="archive-btn archive-btn-secondary" style="height:36px;" title="粘贴漏收的单篇推文链接补录进列表，或导入外部 Excel/CSV/JSON 历史文章数据包">补录 / 导入</button>
                     </div>
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                        <span id="actual-channel-pill" style="display:none;padding:3px 9px;border-radius:999px;font-size:11.5px;background:var(--archive-surface-subtle);border:1px solid var(--archive-border);color:var(--archive-text-secondary);"></span>
-                        <span id="weread-status-pill" style="padding:4px 10px;border-radius:999px;font-size:12px;display:inline-flex;align-items:center;gap:5px;background:var(--archive-surface-subtle);border:1px solid var(--archive-border);color:var(--archive-text-secondary);">检查登录态…</span>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <span id="actual-channel-pill" class="art-meta-pill" style="display:none;"></span>
+                        <span id="weread-status-pill" class="art-meta-pill">检查登录态…</span>
                         <button id="weread-login-btn" class="archive-btn archive-btn-ghost archive-btn-sm">扫码登录</button>
                         <button id="weread-logout-btn" class="archive-btn archive-btn-ghost archive-btn-sm" style="display:none;color:var(--archive-text-muted);">退出</button>
                     </div>
                 </div>
-                <div id="account-info-bar" style="display:none;align-items:center;gap:12px;margin-top:14px;padding-top:14px;border-top:1px solid var(--archive-border);">
-                    <img id="account-avatar" src="" alt="" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:1px solid var(--archive-border-strong);background:#ffffff;" onerror="this.style.display='none'">
+                <div id="account-info-bar" style="display:none;align-items:center;gap:12px;margin-top:12px;padding-top:12px;border-top:1px solid var(--archive-border);">
+                    <img id="account-avatar" src="" alt="" style="width:38px;height:38px;border-radius:50%;object-fit:cover;border:1px solid var(--archive-border-strong);background:#ffffff;" onerror="this.style.display='none'">
                     <div style="min-width:0;">
-                        <div id="account-name" style="font-weight:700;font-size:14.5px;color:var(--archive-text);"></div>
+                        <div id="account-name" style="font-weight:700;font-size:14px;color:var(--archive-text);"></div>
                         <div id="account-fakeid" style="font-size:11.5px;color:var(--archive-text-muted);font-family:ui-monospace,monospace;"></div>
                     </div>
                 </div>
             </div>
 
-            <!-- 主工作台卡片：筛选栏 + 导出操作坞 + 文章列表 -->
-            <div class="archive-section-card" style="padding:20px 22px;">
-                <!-- 第一层：筛选、选择与搜索 -->
+            <!-- 主工作台卡片：简洁两行工具栏 + 文章列表 -->
+            <div class="archive-section-card" style="padding:18px 20px;">
+                <!-- 第一行：左侧篇数/选择/状态，右侧筛选与搜索 -->
                 <div class="art-filter-bar">
-                    <div class="art-bar-group">
-                        <span id="count-badge" class="art-count-pill">历史文章 <b id="count-num">0</b> 篇</span>
-                        <div class="art-select-seg">
-                            <button id="select-all-btn" class="art-seg-btn">全选</button>
-                            <button id="invert-select-btn" class="art-seg-btn">反选</button>
-                            <button id="deselect-all-btn" class="art-seg-btn">清空</button>
+                    <div class="art-bar-group" style="gap:10px;">
+                        <span id="count-badge" class="art-count-text"><b>0</b> 篇</span>
+                        <span class="art-divider"></span>
+                        <div class="art-select-links">
+                            <button id="select-all-btn" type="button" class="art-text-btn">全选</button>
+                            <button id="invert-select-btn" type="button" class="art-text-btn">反选</button>
+                            <button id="deselect-all-btn" type="button" class="art-text-btn">清空</button>
                         </div>
-                        <span id="load-status" style="font-size:12px;font-weight:600;"></span>
+                        <span id="load-status" class="art-load-status"></span>
                     </div>
-                    <div class="art-bar-group">
-                        <select id="album-filter-select" class="archive-input archive-input-sm" style="max-width:200px;" title="按微信公众号合集筛选文章（点「按合集采集」可补充合集分类）">
-                            <option value="">合集筛选：全部文章</option>
+                    <div class="art-bar-group" style="gap:7px;">
+                        <div class="art-search-wrap">
+                            <svg class="art-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input type="text" id="article-keyword" class="art-search-input" placeholder="搜索标题…">
+                        </div>
+                        <select id="album-filter-select" class="archive-input archive-input-sm" title="按微信公众号合集筛选">
+                            <option value="">全部合集</option>
                         </select>
-                        <select id="sort-order-select" class="archive-input archive-input-sm" title="选择文章排列顺序">
+                        <select id="date-filter-select" class="archive-input archive-input-sm" title="按年份或时间范围筛选">
+                            <option value="">全部时间</option>
+                        </select>
+                        <select id="sort-order-select" class="archive-input archive-input-sm" title="排列顺序">
                             <option value="newest">从新到旧</option>
                             <option value="oldest">从旧到新</option>
                             <option value="reads">按阅读量</option>
                             <option value="likes">按点赞量</option>
                         </select>
-                        <input type="text" id="article-keyword" class="archive-input archive-input-sm" placeholder="搜索文章标题…" style="width:190px;">
                     </div>
                 </div>
 
-                <!-- 第二层：导出格式与操作坞（柔和底色托盘，主次分明） -->
+                <!-- 第二行：导出格式与参数操作条 -->
                 <div class="art-export-dock">
-                    <div class="art-bar-group">
-                        <span style="font-size:12.5px;font-weight:600;color:var(--archive-text-secondary);">导出格式</span>
-                        <div id="format-chips" style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <div class="art-bar-group" style="gap:8px;">
+                        <span class="art-dock-label">导出</span>
+                        <div id="format-chips" style="display:flex;gap:5px;flex-wrap:wrap;">
                             <span class="fmt-chip active" data-fmt="md">Markdown</span>
                             <span class="fmt-chip" data-fmt="docx">Word</span>
                             <span class="fmt-chip" data-fmt="html">HTML</span>
                             <span class="fmt-chip" data-fmt="pdf">PDF</span>
                             <span class="fmt-chip" data-fmt="txt">纯文本</span>
                         </div>
-                        <select id="image-mode" class="archive-input archive-input-sm" style="background:var(--archive-card-bg);" title="缩略图=体积小速度快；原图=保留原始画质；无图=纯文字最快">
-                            <option value="thumbnail">配图：缩略图</option>
-                            <option value="original">配图：原图</option>
-                            <option value="none">配图：无图</option>
+                        <span class="art-divider"></span>
+                        <select id="image-mode" class="archive-input archive-input-sm" title="缩略图=体积小速度快；原图=保留画质；无图=纯文字最快">
+                            <option value="thumbnail">缩略图</option>
+                            <option value="original">原图</option>
+                            <option value="none">无图</option>
+                        </select>
+                        <select id="naming-mode" class="archive-input archive-input-sm" title="单篇导出文件命名方式">
+                            <option value="date_title">日期_标题</option>
+                            <option value="index_title">序号_标题</option>
+                            <option value="title">纯标题</option>
                         </select>
                     </div>
-                    <div class="art-bar-group">
+                    <div class="art-bar-group" style="gap:6px;">
                         <button id="export-selected-btn" class="archive-btn archive-btn-accent archive-btn-sm" disabled>批量导出</button>
                         <div class="archive-dropdown" id="more-export-dropdown">
-                            <button type="button" id="more-export-toggle" class="archive-btn archive-btn-secondary archive-btn-sm">更多导出 ▾</button>
+                            <button type="button" id="more-export-toggle" class="archive-btn archive-btn-secondary archive-btn-sm">更多 ▾</button>
                             <div class="archive-dropdown-menu">
                                 <button type="button" id="export-links-btn" class="archive-dropdown-item">导出文章链接 (TXT)</button>
                                 <button type="button" id="export-title-links-btn" class="archive-dropdown-item">导出标题 + 链接 (TXT)</button>
@@ -275,7 +300,11 @@
                     </div>
                 </div>
 
-                <div id="article-list" class="archive-article-list"></div>
+                <div id="article-list" class="archive-article-list">
+                    <div class="archive-empty" style="padding:40px 0;color:var(--archive-text-muted);font-size:13px;">
+                        选择上方公众号后查看历史文章
+                    </div>
+                </div>
             </div>
 
             <!-- 导出进度悬浮面板：固定在右下角（CSS position:fixed），滚动页面也始终可见。
@@ -308,20 +337,21 @@
 
                 <!-- 篇目进度看板：每篇一个小卡片，绿=成功 / 红=失败 / 灰=待处理 -->
                 <div class="export-board-head">
-                    <span>[TASK MONITOR] 实时下载篇目进度看板</span>
+                    <span>篇目进度</span>
                     <b id="task-board-count">已处理 0/0 篇</b>
                 </div>
                 <div id="task-board" class="export-board"></div>
 
                 <!-- 实时执行日志：终端式黑底、自动向下滚动、可一键清空 -->
                 <div class="export-board-head">
-                    <span>[SYSTEM LOG] 实时执行日志（自动向下滚动）</span>
-                    <button id="clear-log-btn" class="export-link-btn">清空日志</button>
+                    <span>执行日志</span>
+                    <button id="clear-log-btn" class="export-link-btn">清空</button>
                 </div>
                 <div id="task-log" class="export-log"></div>
 
-                <!-- 完成后的操作区：合集下载链接 + 整包 ZIP 下载 + 打开文件夹（进行中隐藏） -->
+                <!-- 完成后的操作区：失败重试 + 合集下载链接 + 整包 ZIP 下载 + 打开文件夹（进行中隐藏） -->
                 <div id="task-done-actions" style="display:none;">
+                    <button id="retry-failed-btn" class="archive-btn archive-btn-danger archive-btn-sm" style="display:none;width:100%;margin-bottom:8px;font-weight:700;"></button>
                     <div id="collection-links" style="display:none;">
                         <div class="export-float-subtitle">合并合集文件（全部文章合成一份）</div>
                         <div id="collection-links-grid" class="export-float-links"></div>
@@ -334,14 +364,20 @@
                         <div id="bundle-folder-grid" class="export-float-links"></div>
                     </div>
                     <button id="open-folder-btn" class="archive-btn archive-btn-primary archive-btn-sm" style="width:100%;">打开下载文件夹</button>
+                    <div style="margin-top:8px;font-size:11.5px;color:var(--archive-text-muted);text-align:center;">
+                        需要去水印 / 企业专属汇报模板 / 全量数据代采？<a href="javascript:void(0)" onclick="window.openCustomServiceModal && window.openCustomServiceModal()" style="color:var(--archive-accent);font-weight:600;text-decoration:none;">联系作者定制 ›</a>
+                    </div>
                 </div>
             </div>
         `;
 
         addExtraStyles();
+        // 把工具栏原生的 <select> 增强为柔和精致的自定义下拉面板（彻底去掉生硬的系统蓝框）
+        initCustomSelects();
         // 回填上次保存的工具偏好（导出格式 / 配图模式 / 排序方向）：
         // 这样刷新页面后选择不会被重置，导出参数始终与用户上一次设置一致。
         applyExportPrefs();
+        syncAllCustomSelects();
         bindEvents();
 
         if (!params.fake_id) {
@@ -381,6 +417,7 @@
                     sel.value = keepFid;
                 }
             }
+            syncCustomSelect("account-select");
         } catch (err) { /* 静默忽略 */ }
 
         if (wantFid && wantFid !== String(currentFakeId) && !isLoadingAll) {
@@ -398,51 +435,194 @@
         style.textContent = `
             .art-filter-bar {
                 display: flex; align-items: center; justify-content: space-between;
-                gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
+                gap: 10px 12px; flex-wrap: wrap; margin-bottom: 12px;
             }
             .art-export-dock {
                 display: flex; align-items: center; justify-content: space-between;
-                gap: 12px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 16px;
+                gap: 10px 12px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 14px;
                 background: var(--archive-surface-subtle);
                 border: 1px solid var(--archive-border);
-                border-radius: 11px;
+                border-radius: 10px;
             }
             .art-bar-group {
-                display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+                display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
             }
-            .art-count-pill {
-                padding: 5px 12px; border-radius: 999px; font-size: 12.5px;
+            .art-divider {
+                width: 1px; height: 16px; background: var(--archive-border-strong); margin: 0 2px; flex-shrink: 0;
+            }
+            .art-meta-pill {
+                padding: 3px 9px; border-radius: 999px; font-size: 11.5px;
+                display: inline-flex; align-items: center; gap: 5px;
                 background: var(--archive-surface-subtle); border: 1px solid var(--archive-border);
                 color: var(--archive-text-secondary);
             }
-            .art-count-pill b { color: var(--archive-text); }
-            .art-select-seg {
-                display: inline-flex; padding: 2px; border-radius: 8px;
-                background: var(--archive-surface-subtle); border: 1px solid var(--archive-border);
+            .art-count-text {
+                font-size: 13px; color: var(--archive-text-secondary); white-space: nowrap;
             }
-            .art-seg-btn {
-                border: none; background: transparent; color: var(--archive-text-secondary);
-                font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 6px;
-                cursor: pointer; font-family: inherit; transition: all 0.14s ease;
+            .art-count-text b { color: var(--archive-text); font-weight: 700; font-variant-numeric: tabular-nums; }
+            .art-select-links {
+                display: inline-flex; align-items: center; padding: 2px;
+                border-radius: 7px; background: var(--archive-card-bg);
+                border: 1px solid var(--archive-border-strong);
             }
-            .art-seg-btn:hover {
+            .art-text-btn {
+                border: none; background: transparent; color: var(--archive-text);
+                font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 5px;
+                cursor: pointer; font-family: inherit;
+                transition: color 0.12s ease, background 0.12s ease;
+            }
+            .art-text-btn + .art-text-btn {
+                position: relative;
+            }
+            .art-text-btn + .art-text-btn::before {
+                content: ""; position: absolute; left: 0; top: 5px; bottom: 5px;
+                width: 1px; background: var(--archive-border);
+            }
+            .art-text-btn:hover {
+                color: var(--archive-accent); background: var(--archive-accent-soft);
+            }
+            .art-text-btn:hover::before, .art-text-btn:hover + .art-text-btn::before {
+                opacity: 0;
+            }
+            .art-load-status {
+                display: inline-flex; align-items: center; gap: 6px;
+                font-size: 12px; font-weight: 500; color: var(--archive-text-muted);
+            }
+            .art-status-dot {
+                width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; display: inline-block;
+            }
+            .art-dock-label {
+                font-size: 12px; font-weight: 600; color: var(--archive-text-muted); padding: 0 2px;
+            }
+            /* 搜索框：白底细边 + 内嵌放大镜图标 */
+            .art-search-wrap {
+                position: relative; display: inline-flex; align-items: center;
+            }
+            .art-search-icon {
+                position: absolute; left: 9px; color: var(--archive-text-muted); pointer-events: none;
+            }
+            .art-search-input {
+                width: 168px; height: 32px; padding: 0 10px 0 28px;
+                border: 1px solid var(--archive-border-strong); border-radius: 8px;
                 background: var(--archive-card-bg); color: var(--archive-text);
-                box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+                font-size: 12.5px; font-family: inherit; outline: none;
+                transition: border-color 0.14s ease, box-shadow 0.14s ease, width 0.18s ease;
+            }
+            .art-search-input::placeholder { color: var(--archive-text-muted); }
+            .art-search-input:hover { border-color: rgba(15, 23, 42, 0.24); }
+            html.dark-mode .art-search-input:hover { border-color: rgba(255, 255, 255, 0.24); }
+            .art-search-input:focus {
+                width: 210px; border-color: var(--archive-accent);
+                box-shadow: 0 0 0 3px var(--archive-accent-soft);
+            }
+            /* ── 精致自定义下拉菜单（替代系统原生蓝框 <select>）── */
+            .cs-native-hidden {
+                position: absolute !important; opacity: 0 !important; pointer-events: none !important;
+                width: 0 !important; height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important;
+            }
+            .cs-wrap {
+                position: relative; display: inline-flex; align-items: center;
+            }
+            .cs-trigger {
+                display: inline-flex; align-items: center; justify-content: space-between; gap: 7px;
+                height: 32px; padding: 0 10px 0 11px;
+                border: 1px solid var(--archive-border-strong); border-radius: 8px;
+                background: var(--archive-card-bg); color: var(--archive-text);
+                font-size: 12.5px; font-weight: 500; font-family: inherit;
+                cursor: pointer; white-space: nowrap; max-width: 220px;
+                transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+            }
+            .cs-wrap.cs-lg .cs-trigger {
+                height: 36px; min-width: 170px; max-width: 250px; padding: 0 11px 0 12px; font-size: 13px; font-weight: 600;
+            }
+            .cs-trigger:hover {
+                border-color: rgba(15, 23, 42, 0.24);
+            }
+            html.dark-mode .cs-trigger:hover {
+                border-color: rgba(255, 255, 255, 0.24);
+            }
+            .cs-wrap.open .cs-trigger, .cs-trigger:focus-visible {
+                outline: none; border-color: var(--archive-accent);
+                box-shadow: 0 0 0 3px var(--archive-accent-soft);
+            }
+            .cs-label {
+                display: inline-flex; align-items: center; gap: 5px;
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            }
+            .cs-prefix {
+                color: var(--archive-text-muted); font-weight: 400; font-size: 11.5px; flex-shrink: 0;
+            }
+            .cs-chevron {
+                flex-shrink: 0; color: var(--archive-text-muted); transition: transform 0.16s ease;
+            }
+            .cs-wrap.open .cs-chevron {
+                transform: rotate(180deg); color: var(--archive-accent);
+            }
+            .cs-menu {
+                display: none; position: absolute; left: 0; top: calc(100% + 5px);
+                min-width: 100%; width: max-content; max-width: 280px; max-height: 340px;
+                overflow-y: auto; padding: 6px;
+                background: var(--archive-card-bg);
+                border: 1px solid var(--archive-border-strong);
+                border-radius: 10px;
+                box-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+                z-index: 80; flex-direction: column; gap: 2px;
+            }
+            .cs-wrap.cs-align-right .cs-menu { left: auto; right: 0; }
+            .cs-wrap.open .cs-menu {
+                display: flex; animation: archivePageIn 0.12s ease;
+            }
+            .cs-sep {
+                height: 1px; background: var(--archive-border); margin: 4px 6px; flex-shrink: 0;
+            }
+            .cs-item {
+                display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                width: 100%; padding: 7px 10px; border: none; border-radius: 7px; flex-shrink: 0;
+                background: transparent; color: var(--archive-text);
+                font-size: 12.5px; font-weight: 500; font-family: inherit;
+                text-align: left; cursor: pointer; transition: background 0.12s ease, color 0.12s ease;
+            }
+            .cs-item:hover {
+                background: var(--archive-surface-subtle);
+            }
+            .cs-item.active {
+                color: var(--archive-accent); font-weight: 600; background: var(--archive-accent-soft);
+            }
+            .cs-item.cs-action {
+                color: var(--archive-accent); font-weight: 500;
+            }
+            .cs-item.cs-action:hover {
+                background: var(--archive-accent-soft);
+            }
+            .cs-item-main {
+                display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            }
+            .cs-item-meta {
+                font-size: 11.5px; color: var(--archive-text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0;
+            }
+            .cs-tag {
+                font-size: 10.5px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
+                background: var(--archive-surface-subtle); color: var(--archive-text-muted); flex-shrink: 0;
+            }
+            .cs-check {
+                flex-shrink: 0; color: var(--archive-accent);
             }
             .fmt-chip {
-                padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
-                border: 1px solid var(--archive-border-strong); background: var(--archive-card-bg);
+                padding: 4px 10px; border-radius: 7px; font-size: 12px; font-weight: 500;
+                border: 1px solid transparent; background: transparent;
                 color: var(--archive-text-secondary); cursor: pointer; user-select: none;
-                transition: all 0.14s ease;
+                transition: all 0.12s ease;
             }
             .fmt-chip:hover {
-                border-color: var(--archive-accent-border); color: var(--archive-accent);
+                background: var(--archive-card-bg); color: var(--archive-text);
             }
             .fmt-chip.active {
-                background: var(--archive-accent);
-                border-color: var(--archive-accent);
-                color: #ffffff;
-                box-shadow: 0 2px 6px -2px rgba(5, 150, 105, 0.45);
+                background: var(--archive-card-bg);
+                border-color: var(--archive-accent-border);
+                color: var(--archive-accent);
+                font-weight: 600;
+                box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
             }
             .article-table { width: 100%; border-collapse: collapse; font-size: 13px; }
             .article-table th, .article-table td {
@@ -653,6 +833,153 @@
         document.head.appendChild(style);
     }
 
+    /* ================= 精致自定义下拉菜单 ================= */
+
+    const CUSTOM_SELECT_CONFIG = [
+        { id: "account-select", cls: "cs-lg", prefix: "" },
+        { id: "album-filter-select", cls: "", prefix: "" },
+        { id: "date-filter-select", cls: "", prefix: "" },
+        { id: "sort-order-select", cls: "cs-align-right", prefix: "" },
+        { id: "image-mode", cls: "", prefix: "配图" },
+        { id: "naming-mode", cls: "", prefix: "命名" },
+    ];
+    const CHEVRON_SVG = `<svg class="cs-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+    const CHECK_SVG = `<svg class="cs-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+
+    function closeAllCustomSelects(exceptWrap) {
+        document.querySelectorAll(".cs-wrap.open").forEach(function (w) {
+            if (w !== exceptWrap) w.classList.remove("open");
+        });
+    }
+
+    function formatSelectOptionParts(selId, opt) {
+        const text = opt.textContent || "";
+        const val = opt.value || "";
+        if (selId === "account-select") {
+            const m = text.match(/^\[(直连|归档)\]\s*(.*)$/);
+            if (m) return { tag: m[1], label: m[2], meta: "", isAction: false };
+            return { tag: "", label: text, meta: "", isAction: false };
+        }
+        if (val === "__collect__") {
+            return { tag: "", label: "+ 按合集采集…", meta: "", isAction: true };
+        }
+        if (val === "custom" && text.indexOf("自定义") === 0) {
+            return { tag: "", label: "自定义日期…", meta: "", isAction: true };
+        }
+        const cntM = text.match(/^(.*?)\s*\((\d+)\s*篇?\)$/);
+        if (cntM) {
+            return { tag: "", label: cntM[1].trim(), meta: cntM[2], isAction: false };
+        }
+        return { tag: "", label: text, meta: "", isAction: false };
+    }
+
+    function initCustomSelects() {
+        CUSTOM_SELECT_CONFIG.forEach(function (cfg) {
+            const sel = document.getElementById(cfg.id);
+            if (!sel || sel.dataset.csReady === "1") return;
+            sel.dataset.csReady = "1";
+            sel.classList.add("cs-native-hidden");
+
+            const wrap = document.createElement("div");
+            wrap.className = "cs-wrap" + (cfg.cls ? " " + cfg.cls : "");
+            wrap.dataset.for = cfg.id;
+
+            const trigger = document.createElement("button");
+            trigger.type = "button";
+            trigger.className = "cs-trigger";
+            trigger.title = sel.title || "";
+            trigger.innerHTML = `<span class="cs-label"></span>${CHEVRON_SVG}`;
+
+            const menu = document.createElement("div");
+            menu.className = "cs-menu";
+
+            sel.parentNode.insertBefore(wrap, sel);
+            wrap.appendChild(trigger);
+            wrap.appendChild(menu);
+            wrap.appendChild(sel);
+
+            trigger.addEventListener("click", function (e) {
+                e.stopPropagation();
+                const willOpen = !wrap.classList.contains("open");
+                closeAllCustomSelects(wrap);
+                const moreDrop = document.getElementById("more-export-dropdown");
+                if (moreDrop) moreDrop.classList.remove("open");
+                if (willOpen) {
+                    syncCustomSelect(cfg.id);
+                    wrap.classList.add("open");
+                } else {
+                    wrap.classList.remove("open");
+                }
+            });
+
+            menu.addEventListener("click", function (e) {
+                const item = e.target.closest(".cs-item");
+                if (!item) return;
+                e.stopPropagation();
+                const nextVal = item.dataset.value;
+                wrap.classList.remove("open");
+                sel.value = nextVal;
+                sel.dispatchEvent(new Event("change", { bubbles: true }));
+                syncCustomSelect(cfg.id);
+            });
+
+            syncCustomSelect(cfg.id);
+        });
+
+        if (!window.__csGlobalBound) {
+            window.__csGlobalBound = true;
+            document.addEventListener("click", function () { closeAllCustomSelects(null); });
+            document.addEventListener("keydown", function (e) {
+                if (e.key === "Escape") closeAllCustomSelects(null);
+            });
+        }
+    }
+
+    function syncCustomSelect(id) {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        const wrap = sel.closest(".cs-wrap");
+        if (!wrap) return;
+        const labelEl = wrap.querySelector(".cs-label");
+        const menu = wrap.querySelector(".cs-menu");
+        if (!labelEl || !menu) return;
+
+        const opts = Array.prototype.slice.call(sel.options);
+        const curOpt = opts[sel.selectedIndex] || opts[0];
+        const cfg = CUSTOM_SELECT_CONFIG.find(function (c) { return c.id === id; });
+        const prefix = (cfg && cfg.prefix) || "";
+        if (curOpt) {
+            const p = formatSelectOptionParts(id, curOpt);
+            labelEl.innerHTML = (prefix ? `<span class="cs-prefix">${escapeHtml(prefix)}</span>` : "") + escapeHtml(p.label);
+        } else {
+            labelEl.textContent = "";
+        }
+
+        const htmlParts = [];
+        opts.forEach(function (opt) {
+            const p = formatSelectOptionParts(id, opt);
+            const active = (opt.value === sel.value && !p.isAction);
+            if (p.isAction && htmlParts.length) {
+                htmlParts.push('<div class="cs-sep"></div>');
+            }
+            const tagHtml = p.tag ? `<span class="cs-tag">${escapeHtml(p.tag)}</span>` : "";
+            const rightHtml = active
+                ? CHECK_SVG
+                : (p.meta ? `<span class="cs-item-meta">${escapeHtml(p.meta)}</span>` : "");
+            htmlParts.push(
+                `<button type="button" class="cs-item${active ? " active" : ""}${p.isAction ? " cs-action" : ""}" data-value="${escapeHtml(opt.value)}">`
+                + `<span class="cs-item-main">${tagHtml}<span>${escapeHtml(p.label)}</span></span>`
+                + rightHtml
+                + `</button>`
+            );
+        });
+        menu.innerHTML = htmlParts.join("");
+    }
+
+    function syncAllCustomSelects() {
+        CUSTOM_SELECT_CONFIG.forEach(function (cfg) { syncCustomSelect(cfg.id); });
+    }
+
     /* ================= 数据加载 ================= */
 
     /**
@@ -689,6 +1016,7 @@
         const target = preferFakeId && accountsList.some(function (a) { return String(a.fakeid) === String(preferFakeId); })
             ? preferFakeId : "";
         if (target) sel.value = target;
+        syncCustomSelect("account-select");
         syncLoadButtonState();
 
         if (target) return switchAccount(target);
@@ -708,6 +1036,11 @@
         }
 
         currentFakeId = String(fakeid);
+        const selEl = document.getElementById("account-select");
+        if (selEl && Array.prototype.some.call(selEl.options, function (o) { return String(o.value) === currentFakeId; })) {
+            selEl.value = currentFakeId;
+            syncCustomSelect("account-select");
+        }
         const acc = accountsList.find(function (a) { return String(a.fakeid) === currentFakeId; });
         currentAccountName = (acc && (acc.nickname || acc.account)) || "unknown";
 
@@ -736,19 +1069,32 @@
             allArticles = saved.articles;
             selectedLinks.clear();
             selectedAlbumId = "";
+            selectedDateFilter = "";
+            customDateFrom = "";
+            customDateTo = "";
             loadInterrupted = !saved.done; // 上次没抓完 → 提示用户点"继续加载"
+            // 仅使用缓存记录的真实群发槽位 offset 续拉；旧版缓存无此字段时从 0 补拉去重，绝不用文章篇数跳页
+            nextLoadOffset = (!saved.done && typeof saved.next_offset === "number" && saved.next_offset > 0)
+                ? saved.next_offset
+                : 0;
             // 本次数据直接来自本地档案，没有联网：来源徽章如实标注
             updateActualChannelPill(saved.is_imported ? "import" : "native");
             refreshAlbumFilterOptions();
+            refreshDateFilterOptions("");
+            refreshSortOptions();
             refreshCountBadge();
             renderTable();
             setLoadButtonState(false);
             if (saved.done) {
-                const savedDate = saved.updated_at ? new Date(saved.updated_at * 1000).toLocaleString() : "";
                 const el = document.getElementById("load-status");
                 if (el) {
-                    el.textContent = `[OK] 已加载全部历史文章（本地归档${saved.is_imported ? " · 导入数据包" : ""}，存档时间 ${savedDate}）`;
-                    el.style.color = "var(--archive-success, #10b981)";
+                    const dt = saved.updated_at ? new Date(saved.updated_at * 1000) : null;
+                    const shortTime = (dt && !isNaN(dt.getTime()))
+                        ? `${String(dt.getMonth() + 1).padStart(2, "0")}/${String(dt.getDate()).padStart(2, "0")} ${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`
+                        : "";
+                    const srcLabel = saved.is_imported ? "导入档案" : "本地归档";
+                    el.innerHTML = `<span class="art-status-dot" style="background:var(--archive-success,#10b981);"></span>${srcLabel}${shortTime ? " · " + shortTime : ""}`;
+                    el.style.color = "var(--archive-text-muted)";
                 }
             } else {
                 // 上次没抓完：明确提示，等待用户主动续拉，不自动打接口
@@ -758,8 +1104,14 @@
             allArticles = [];
             selectedLinks.clear();
             selectedAlbumId = "";
+            selectedDateFilter = "";
+            customDateFrom = "";
+            customDateTo = "";
             loadInterrupted = false;
+            nextLoadOffset = 0;
             refreshAlbumFilterOptions();
+            refreshDateFilterOptions("");
+            refreshSortOptions();
             refreshCountBadge();
             renderTable();
             setLoadStatus("");
@@ -779,10 +1131,12 @@
             // 强制重来：清空已有数据与选择
             allArticles = [];
             selectedLinks.clear();
+            nextLoadOffset = 0;
         }
-        // 若保留数据且已加载过（中断续拉），begin 从已有条数开始
-        const startBegin = allArticles.length;
-        const isResume = startBegin > 0;
+        // 断点续拉使用真实的微信读书群发槽位游标 nextLoadOffset，绝不能用 allArticles.length
+        // （一推多文时文章篇数远大于群发槽位数，用篇数当 offset 会直接跳过整段历史文章）
+        const startBegin = force ? 0 : nextLoadOffset;
+        const isResume = !force && allArticles.length > 0 && startBegin > 0;
 
         isLoadingAll = true;
         loadAbortFlag = false;
@@ -802,11 +1156,9 @@
             while (true) {
                 if (loadAbortFlag) break; // 用户切换了账号，立即停止
 
-                // 【强制刷新 · 2026-10-21】force（用户点了「重新加载」）时带上 refresh=1：
-                // 让后端绕过"只抓了一页的旧缓存"，真正重新联网把历史文章抓全。
-                // 为什么整轮每一页都带：本次这一轮的语义就是"以联网抓取结果为准"，
-                // 中途若又去读缓存，会被那份不完整的旧缓存再次截断。
-                const url = `/api/articles/list/${encodeURIComponent(currentFakeId)}?begin=${begin}&count=${PAGE_SIZE}&channel=${encodeURIComponent(currentChannelMode)}${force ? "&refresh=1" : ""}`;
+                // 联网拉取循环始终带 refresh=1，避免被每页增量落盘的本地缓存反过来拦截；
+                // 后端对导入数据包（is_imported）仍会保护，不会绕过导入档案。
+                const url = `/api/articles/list/${encodeURIComponent(currentFakeId)}?begin=${begin}&count=${PAGE_SIZE}&channel=${encodeURIComponent(currentChannelMode)}&refresh=1`;
                 const { ok, status, data } = await fetchJSON(url);
 
                 if (loadAbortFlag) break;
@@ -884,28 +1236,18 @@
                 renderTable(true); // 增量渲染：只追加新行，避免整表重建
                 refreshCountBadge();
 
-                // 【增量落盘·2026-10-21】每抓完一页就立刻把已拿到的数据写进本地缓存（静默，不弹提示）。
-                // 为什么必须在这里就存：原实现只在整个抓取循环结束的 finally 里存一次，
-                // 而抓 200+ 篇要翻 4~5 页、每页还间隔 3 秒，这几秒内数据只攒在内存里；
-                // 用户此刻一刷新页面，finally 根本来不及执行，内存数据全丢 → 下次进来从 0 重新抓。
-                // 改成"抓到一页落一页"后：中途刷新也能读回已抓到的部分（done=false，会提示"继续加载"），
-                // 真正实现用户要的"保存到本地、刷新不重来"。
-                // 注意：存到 ownerFakeId（本次加载归属的公众号），避免用户在抓取过程中切了公众号把数据写错档；
-                // 这里 done 传 false，只有 finally 里整轮确认抓完才改写成 true。
-                // 另外：只有本轮确实拿到数据时才落盘 —— 否则「重新加载」时若第一页就失败，
-                // 会用空列表把本地已有档案覆盖成 0 篇（数据凭空消失）。
-                if (allArticles.length) {
-                    await saveArticleList(ownerFakeId, false, true);
-                }
-
-                // 【全量抓取修复】用后端返回的 consumed（本页实际消费的原始条目数）
-                // 推进 offset，而不是去重后的 pageArticles.length —— 接口解析时会过滤掉
-                // 无标题/重复/keyword 不匹配的条目，两者通常不相等，用后者推进会错位漏页。
-                // 旧后端没有 consumed 字段时，回退到原来的推进方式以保持兼容。
+                // 按后端返回的 consumed（微信读书通道为群发槽位步长 eff_count）推进 offset，
+                // 并先更新游标再增量落盘，确保中途刷新或中断时保存的 next_offset 精确无误。
                 const consumed = (typeof data.consumed === "number")
                     ? data.consumed
                     : (pageArticles.length || added);
                 begin += Math.max(1, consumed);
+                nextLoadOffset = begin;
+
+                // 【增量落盘·2026-10-21】每抓完一页就立刻把已拿到的数据及真实 next_offset 写进本地缓存
+                if (allArticles.length) {
+                    await saveArticleList(ownerFakeId, false, true, begin);
+                }
 
                 // 没有更多了：can_msg_continue 为 0，或本页没有消费到任何原始条目
                 if (!data.can_msg_continue || !consumed) break;
@@ -926,6 +1268,8 @@
                 loadInterrupted = hadError && allArticles.length > 0;
                 setLoadButtonState(false);
                 refreshAlbumFilterOptions(selectedAlbumId);
+                refreshDateFilterOptions(selectedDateFilter);
+                refreshSortOptions();
                 refreshCountBadge();
                 // 明确的完成/中断状态提示
                 if (needsCaptureOccurred) {
@@ -946,10 +1290,13 @@
                 }
 
                 // ── 自动保存到本地（后端持久化）──
-                // 只要抓到了数据就存：完整抓完存 done=true；中断也存 done=false（下次提示续拉）。
+                // 只要抓到了数据就存：完整抓完存 done=true（清空游标）；中断也存 done=false 及真实 next_offset。
                 // 之后进页面直接用这份本地缓存，不再重复调用微信读书接口。
                 if (allArticles.length) {
-                    saveArticleList(ownerFakeId, loadInterrupted ? false : !aborted);
+                    const isDone = loadInterrupted ? false : !aborted;
+                    if (isDone) nextLoadOffset = 0;
+                    else nextLoadOffset = begin;
+                    saveArticleList(ownerFakeId, isDone, false, isDone ? 0 : begin);
                 }
             }
         }
@@ -957,16 +1304,18 @@
 
     /**
      * 把当前公众号的文章列表保存到后端本地磁盘（持久化缓存）
-     * @param {string} fakeid  归属公众号 fakeid（用本次加载的 ownerFakeId，避免串档）
-     * @param {boolean} done   是否已完整抓完（false = 还没抓完，下次提示"继续加载"）
-     * @param {boolean} silent 静默模式：抓取过程中的逐页落盘不弹提示，避免刷屏；
-     *                         只有整轮结束的最终一次保存才弹"已保存 N 篇"。
+     * @param {string} fakeid     归属公众号 fakeid（用本次加载的 ownerFakeId，避免串档）
+     * @param {boolean} done      是否已完整抓完（false = 还没抓完，下次提示"继续加载"）
+     * @param {boolean} silent    静默模式：抓取过程中的逐页落盘不弹提示，避免刷屏；
+     *                            只有整轮结束的最终一次保存才弹"已保存 N 篇"。
+     * @param {number} nextOffset 未抓完时的真实翻页游标（群发槽位 offset）
      */
-    async function saveArticleList(fakeid, done, silent) {
+    async function saveArticleList(fakeid, done, silent, nextOffset) {
         try {
             const { ok, data } = await postJSON(`/api/articles/cached-list/${encodeURIComponent(fakeid)}`, {
                 articles: allArticles,
                 done: !!done,
+                next_offset: done ? 0 : Math.max(0, Number(nextOffset || 0)),
                 nickname: currentAccountName
             });
             if (ok && data.success && !silent) {
@@ -981,9 +1330,9 @@
         const badge = document.getElementById("count-badge");
         if (!badge) return;
         if (isLoadingAll) {
-            badge.innerHTML = `已加载 <b style="color:var(--archive-text);">${allArticles.length}</b> 篇（加载中…）`;
+            badge.innerHTML = `已加载 <b>${allArticles.length}</b> 篇…`;
         } else {
-            badge.innerHTML = `历史文章：<b style="color:var(--archive-text);">${allArticles.length}</b> 篇`;
+            badge.innerHTML = `<b>${allArticles.length}</b> 篇`;
         }
     }
 
@@ -1018,29 +1367,25 @@
         const el = document.getElementById("load-status");
         if (!el) return;
         if (state === "loading") {
-            el.textContent = "[BUSY] 正在自动翻页加载全部文章…";
-            el.style.color = "var(--archive-warning, #f59e0b)";
+            el.innerHTML = `<span class="art-status-dot" style="background:var(--archive-warning,#f59e0b);"></span>正在同步…`;
+            el.style.color = "var(--archive-text-secondary)";
         } else if (state === "done") {
-            // 按实际通道给出对应完成提示，避免把微信读书的结果误标成直连通道
             const doneMap = {
-                client: "已加载全部历史文章（微信客户端直连）",
-                weread: "已加载全部历史文章（微信读书通道）",
-                native: "已加载全部历史文章（本地归档）",
-                import: "已加载全部历史文章（导入数据包）",
+                client: "已同步 · 微信直连",
+                weread: "已同步 · 微信读书",
+                native: "本地归档",
+                import: "导入档案",
             };
-            el.textContent = "[OK] " + (doneMap[lastChannel] || "已加载全部历史文章");
-            el.style.color = "var(--archive-success, #10b981)";
+            el.innerHTML = `<span class="art-status-dot" style="background:var(--archive-success,#10b981);"></span>${doneMap[lastChannel] || "已同步全部"}`;
+            el.style.color = "var(--archive-text-muted)";
         } else if (state === "interrupted") {
-            el.textContent = `[ALERT] 加载中断（已获取 ${allArticles.length} 篇），点「继续加载」从断点续拉`;
+            el.innerHTML = `<span class="art-status-dot" style="background:var(--archive-danger,#ef4444);"></span>同步中断（已加载 ${allArticles.length} 篇），可继续加载`;
             el.style.color = "var(--archive-danger, #ef4444)";
         } else if (state === "rate_limit") {
-            // 【精准提示·2026-10-21】限流专用口径：说清"是什么原因 + 该等多久 + 还能做什么"，
-            // 不再用模糊的"稍后重试"，避免用户倒计时到点就连点、越点越糟。
-            if (allArticles.length) {
-                el.textContent = `[ALERT] 服务端限流中断（已获取 ${allArticles.length} 篇）；请静默 30~60 分钟后再点「继续加载」`;
-            } else {
-                el.textContent = "[ALERT] 微信读书服务端频率限流；请静默 30~60 分钟，或点「切换账号」扫码换一个微信号";
-            }
+            const tip = allArticles.length
+                ? `服务端限流中断（已加载 ${allArticles.length} 篇），建议静默 30~60 分钟后再试`
+                : "微信读书触发限流，建议静默 30~60 分钟或切换账号";
+            el.innerHTML = `<span class="art-status-dot" style="background:var(--archive-danger,#ef4444);"></span>${tip}`;
             el.style.color = "var(--archive-danger, #ef4444)";
         } else {
             el.textContent = "";
@@ -1129,6 +1474,9 @@
                     <button id="rate-limit-switch-account-btn" class="archive-btn archive-btn-primary" style="font-weight:700;">切换账号（扫码登录另一个微信号）</button>
                     <button id="rate-limit-clear-retry-btn" class="archive-btn archive-btn-secondary">清除冷却并重试</button>
                 </div>
+                <div style="margin-top:12px;font-size:12px;color:var(--archive-text-muted);">
+                    如需单号超长全量历史代采、含阅读/点赞数据报表或企业多号定制，可 <a href="javascript:void(0)" onclick="window.openCustomServiceModal && window.openCustomServiceModal()" style="color:var(--archive-accent);font-weight:600;text-decoration:none;">联系作者协助 ›</a>
+                </div>
             </div>`;
         const switchBtn = document.getElementById("rate-limit-switch-account-btn");
         if (switchBtn) {
@@ -1167,6 +1515,32 @@
         reads: "按阅读量降序",
         likes: "按点赞量降序"
     };
+
+    /** 判断当前公众号列表是否包含真实互动数据（阅读量/点赞/在看） */
+    function hasEngagementData() {
+        return allArticles.some(function (a) {
+            return Number(a.read_num || 0) > 0 || Number(a.like_num || 0) > 0 || Number(a.looking_num || 0) > 0;
+        });
+    }
+
+    /** 根据是否存在互动数据动态生成排序选项（无数据时隐藏无意义的阅读/点赞排序） */
+    function refreshSortOptions() {
+        const sel = document.getElementById("sort-order-select");
+        if (!sel) return;
+        const hasReads = allArticles.some(function (a) { return Number(a.read_num || 0) > 0; });
+        const hasLikes = allArticles.some(function (a) { return Number(a.like_num || 0) > 0; });
+        const prev = sel.value || (sortOldestFirst ? "oldest" : "newest");
+
+        let html = `<option value="newest">从新到旧</option><option value="oldest">从旧到新</option>`;
+        if (hasReads) html += `<option value="reads">按阅读量</option>`;
+        if (hasLikes) html += `<option value="likes">按点赞量</option>`;
+        sel.innerHTML = html;
+
+        const exists = Array.prototype.some.call(sel.options, function (o) { return o.value === prev; });
+        sel.value = exists ? prev : "newest";
+        sortOldestFirst = sel.value === "oldest";
+        syncCustomSelect("sort-order-select");
+    }
 
     /** 当前排序方式（与工具栏下拉保持一致；下拉不存在时回退到内存变量） */
     function currentSortValue() {
@@ -1224,16 +1598,16 @@
         });
 
         const albums = [...map.values()].sort(function (a, b) { return b.count - a.count; });
-        let html = `<option value="">合集筛选：全部文章 (${allArticles.length})</option>`;
+        let html = `<option value="">全部合集</option>`;
         if (albums.length) {
             html += albums.map(function (alb) {
-                return `<option value="${escapeHtml(alb.id)}">${escapeHtml(alb.title)} (${alb.count}篇)</option>`;
+                return `<option value="${escapeHtml(alb.id)}">${escapeHtml(alb.title)} (${alb.count})</option>`;
             }).join("");
             if (untagged > 0) {
-                html += `<option value="__none__">未归入合集 (${untagged}篇)</option>`;
+                html += `<option value="__none__">未归入合集 (${untagged})</option>`;
             }
         } else {
-            html += `<option value="__collect__">暂无合集数据（点击按合集采集…）</option>`;
+            html += `<option value="__collect__">按合集采集…</option>`;
         }
         sel.innerHTML = html;
 
@@ -1245,6 +1619,127 @@
             selectedAlbumId = "";
             sel.value = "";
         }
+        syncCustomSelect("album-filter-select");
+    }
+
+    /** 汇总当前公众号文章中的自然年份，刷新工具栏「时间筛选」下拉框 */
+    function getAvailableYears(list) {
+        const yearCounts = new Map();
+        (list || allArticles).forEach(function (a) {
+            const raw = Number(a.update_time || 0);
+            if (!raw) return;
+            const ts = raw > 100000000000 ? Math.floor(raw / 1000) : raw;
+            const d = new Date(ts * 1000);
+            if (isNaN(d.getTime())) return;
+            const yr = d.getFullYear();
+            if (yr >= 2000 && yr <= 2100) {
+                yearCounts.set(yr, (yearCounts.get(yr) || 0) + 1);
+            }
+        });
+        return [...yearCounts.entries()].sort(function (a, b) { return b[0] - a[0]; });
+    }
+
+    function refreshDateFilterOptions(preferVal) {
+        const sel = document.getElementById("date-filter-select");
+        if (!sel) return;
+
+        const years = getAvailableYears(allArticles);
+        let html = `<option value="">全部时间</option>`;
+        years.forEach(function ([yr, cnt]) {
+            html += `<option value="year:${yr}">${yr} 年 (${cnt})</option>`;
+        });
+        html += `<option value="days:365">近一年</option>`;
+        html += `<option value="days:180">近半年</option>`;
+        html += `<option value="days:90">近 90 天</option>`;
+        const customLabel = (customDateFrom || customDateTo)
+            ? `${customDateFrom || "最早"} ~ ${customDateTo || "今天"}`
+            : "自定义日期…";
+        html += `<option value="custom">${escapeHtml(customLabel)}</option>`;
+        sel.innerHTML = html;
+
+        const target = preferVal !== undefined ? String(preferVal || "") : selectedDateFilter;
+        const exists = target && Array.prototype.some.call(sel.options, function (o) { return o.value === target; });
+        selectedDateFilter = exists ? target : "";
+        sel.value = selectedDateFilter;
+        syncCustomSelect("date-filter-select");
+    }
+
+    function matchesDateFilter(a) {
+        if (!selectedDateFilter) return true;
+        const raw = Number(a.update_time || 0);
+        if (!raw) return false; // 置顶推文无时间戳，按时间筛选时排除
+        const ts = raw > 100000000000 ? Math.floor(raw / 1000) : raw;
+        if (selectedDateFilter.startsWith("year:")) {
+            const yr = parseInt(selectedDateFilter.slice(5), 10);
+            if (!yr) return true;
+            const startTs = Math.floor(new Date(yr, 0, 1, 0, 0, 0).getTime() / 1000);
+            const endTs = Math.floor(new Date(yr, 11, 31, 23, 59, 59).getTime() / 1000);
+            return ts >= startTs && ts <= endTs;
+        }
+        if (selectedDateFilter.startsWith("days:")) {
+            const days = parseInt(selectedDateFilter.slice(5), 10) || 365;
+            const startTs = Math.floor(Date.now() / 1000) - days * 86400;
+            return ts >= startTs;
+        }
+        if (selectedDateFilter === "custom") {
+            const startTs = customDateFrom ? Math.floor(new Date(customDateFrom + "T00:00:00").getTime() / 1000) : 0;
+            const endTs = customDateTo ? Math.floor(new Date(customDateTo + "T23:59:59").getTime() / 1000) : (Math.floor(Date.now() / 1000) + 86400);
+            return ts >= startTs && ts <= endTs;
+        }
+        return true;
+    }
+
+    function openCustomDateFilterModal() {
+        const pad = function (n) { return String(n).padStart(2, "0"); };
+        const now = new Date();
+        const defFrom = customDateFrom || `${now.getFullYear()}-01-01`;
+        const defTo = customDateTo || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+        Modal.open({
+            title: "自定义时间筛选",
+            content: `
+                <div style="display:grid;grid-template-columns:84px 1fr;gap:12px;align-items:center;font-size:13px;">
+                    <label style="font-weight:600;color:#111827;">起始日期</label>
+                    <input type="date" id="cf-date-from" class="archive-input archive-input-sm" value="${escapeHtml(defFrom)}">
+                    <label style="font-weight:600;color:#111827;">结束日期</label>
+                    <input type="date" id="cf-date-to" class="archive-input archive-input-sm" value="${escapeHtml(defTo)}">
+                </div>
+            `,
+            footer: `
+                <button class="archive-btn archive-btn-secondary archive-btn-sm" id="cf-date-clear-btn">清除筛选</button>
+                <button class="archive-btn archive-btn-primary archive-btn-sm" id="cf-date-apply-btn">应用筛选</button>
+            `,
+            onOpen: function () {
+                const applyBtn = document.getElementById("cf-date-apply-btn");
+                const clearBtn = document.getElementById("cf-date-clear-btn");
+                if (clearBtn) {
+                    clearBtn.addEventListener("click", function () {
+                        customDateFrom = "";
+                        customDateTo = "";
+                        selectedDateFilter = "";
+                        refreshDateFilterOptions("");
+                        renderTable(false);
+                        Modal.close();
+                    });
+                }
+                if (applyBtn) {
+                    applyBtn.addEventListener("click", function () {
+                        const f = (document.getElementById("cf-date-from")?.value || "").trim();
+                        const t = (document.getElementById("cf-date-to")?.value || "").trim();
+                        if (f && t && f > t) {
+                            showToast("起始日期不能晚于结束日期", "warning");
+                            return;
+                        }
+                        customDateFrom = f;
+                        customDateTo = t;
+                        selectedDateFilter = (f || t) ? "custom" : "";
+                        refreshDateFilterOptions(selectedDateFilter);
+                        renderTable(false);
+                        Modal.close();
+                    });
+                }
+            }
+        });
     }
 
     function filteredArticles() {
@@ -1262,6 +1757,9 @@
                 });
             });
         }
+        if (selectedDateFilter) {
+            list = list.filter(matchesDateFilter);
+        }
         if (kw) {
             list = list.filter(function (a) {
                 return (a.title || "").toLowerCase().includes(kw);
@@ -1278,13 +1776,13 @@
         const listEl = document.getElementById("article-list");
         const kw = (document.getElementById("article-keyword")?.value || "").trim();
         const sortVal = currentSortValue();
-        // 非默认从新到旧、有搜索词或有合集筛选时必须全量重渲染
-        if (!appendOnly || kw || selectedAlbumId || sortVal !== "newest") {
-            const list = (kw || selectedAlbumId || sortVal !== "newest") ? filteredArticles() : allArticles;
+        // 非默认从新到旧、有搜索词、有合集筛选或有时间筛选时必须全量重渲染
+        if (!appendOnly || kw || selectedAlbumId || selectedDateFilter || sortVal !== "newest") {
+            const list = (kw || selectedAlbumId || selectedDateFilter || sortVal !== "newest") ? filteredArticles() : allArticles;
             if (!list.length) {
                 const emptyText = kw
                     ? `没有匹配「${escapeHtml(kw)}」的文章`
-                    : (selectedAlbumId ? "该合集筛选条件下暂无文章" : "暂无文章");
+                    : ((selectedAlbumId || selectedDateFilter) ? "当前筛选条件下暂无文章" : "暂无文章");
                 listEl.innerHTML = `<div class="archive-empty" style="padding:24px 0;"><p>${emptyText}</p></div>`;
                 return;
             }
@@ -1312,6 +1810,7 @@
     }
 
     function buildTableHTML(list) {
+        const showStats = hasEngagementData();
         // 表格包在固定高度容器里：几千篇文章时页面不会无限拉长，框内上下滚动，表头吸顶
         return `
             <div class="article-scroll-wrap">
@@ -1321,15 +1820,16 @@
                     <th style="width:52px;">序号</th>
                     <th>文章标题</th>
                     <th style="width:105px;">发布时间</th>
-                    <th style="width:115px;">互动数据</th>
+                    ${showStats ? '<th style="width:115px;">互动数据</th>' : ''}
                     <th style="width:230px;">操作</th>
                 </tr></thead>
-                <tbody>${buildRowsHTML(list, 0)}</tbody>
+                <tbody>${buildRowsHTML(list, 0, showStats)}</tbody>
             </table>
             </div>`;
     }
 
-    function buildRowsHTML(list, startIndex) {
+    function buildRowsHTML(list, startIndex, showStats) {
+        const renderStats = typeof showStats === "boolean" ? showStats : hasEngagementData();
         return list.map(function (a, i) {
             const idx = startIndex + i;
             const link = a.link || "";
@@ -1359,7 +1859,7 @@
                         <a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(a.title)}">${escapeHtml(a.title || "无标题")}</a>${isDl ? '<span class="dl-badge">已下载</span>' : ''}${albumBadges}
                     </td>
                     <td class="t-date">${escapeHtml(formatTime(a.update_time))}</td>
-                    <td class="t-date">${statsHtml}</td>
+                    ${renderStats ? `<td class="t-date">${statsHtml}</td>` : ''}
                     <td class="t-actions">
                         <button class="archive-btn archive-btn-secondary one-dl" data-fmt="md">MD</button>
                         <button class="archive-btn archive-btn-secondary one-dl" data-fmt="docx">Word</button>
@@ -1453,6 +1953,7 @@
         }, 300);
 
         try {
+            const namingMode = document.getElementById("naming-mode")?.value || "date_title";
             const { ok, data } = await postJSON("/api/articles/download-one", {
                 url: article.link,
                 title: article.title || "article",
@@ -1461,6 +1962,7 @@
                 account_name: currentAccountName,
                 // 单篇下载同样遵循当前配图模式选择
                 image_mode: document.getElementById("image-mode").value,
+                publish_time: article.update_time || 0,
                 task_id: taskId
             });
 
@@ -1470,10 +1972,22 @@
                 return;
             }
 
+            // 按当前命名模式计算浏览器保存文件名
+            const rawTitle = String(data.title || article.title || "article").replace(/[\\/*?:"<>|]/g, "_").trim() || "article";
+            const ext = "." + format;
+            let saveFilename = rawTitle + ext;
+            if (namingMode === "date_title" && article.update_time) {
+                const d = new Date((Number(article.update_time) > 100000000000 ? Number(article.update_time) : Number(article.update_time) * 1000));
+                if (!isNaN(d.getTime())) {
+                    const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+                    saveFilename = `${ds}_${rawTitle}${ext}`;
+                }
+            }
+
             // 文件已生成：带进度地拉回本地（流式读取，实时显示已收字节）
             prog.setText("文件已生成，正在下载到本地…");
             prog.setPercent(96);
-            await downloadWithProgress(data.download_url, data.title, function (received, total) {
+            await downloadWithProgress(data.download_url, saveFilename, function (received, total) {
                 if (total) prog.setPercent(96 + 4 * Math.min(1, received / total));
             });
             prog.finish(data.cached ? "缓存命中，已完成" : "导出完成");
@@ -1760,12 +2274,20 @@
      * articles 的数组顺序就是导出顺序：后端按数组顺序逐篇下载，并按该顺序合成合集文件与清单表。
      */
     async function startBatchExport(articles, formats) {
+        const namingMode = document.getElementById("naming-mode")?.value || "date_title";
+        lastBatchInputArticles = articles.slice();
+        lastBatchFormats = formats.slice();
+        lastFailedArticles = [];
+        const retryBtn = document.getElementById("retry-failed-btn");
+        if (retryBtn) retryBtn.style.display = "none";
+
         const { ok, data } = await postJSON("/api/articles/download", {
             articles: articles, // 传完整对象，保留 id/aid/link/title（review_id 就在里面）
             account_name: currentAccountName,
             formats: formats,
             // 配图模式三档：thumbnail（缩略图）/ original（原图）/ none（无图）
             image_mode: document.getElementById("image-mode").value,
+            naming_mode: namingMode,
             sort: currentSortValue(), // 仅用于排查：后端严格按数组顺序处理
         });
 
@@ -2114,6 +2636,12 @@
         card.style.display = "block";
         card.scrollTop = 0;
         doneActions.style.display = "none";
+        const collWrap = document.getElementById("collection-links");
+        const bundleWrap = document.getElementById("bundle-links");
+        const retryWrap = document.getElementById("retry-failed-btn");
+        if (collWrap) collWrap.style.display = "none";
+        if (bundleWrap) bundleWrap.style.display = "none";
+        if (retryWrap) retryWrap.style.display = "none";
         barEl.style.width = "0%";
         barEl.classList.add("animating");   // 进度条流动高光：进行中
         spinnerEl.classList.remove("done");
@@ -2201,6 +2729,32 @@
                     spinnerEl.classList.add("done");     // 转圈定格为完成色
                     cancelBtn.textContent = "关闭";      // 结束后按钮变"关闭"，只收起面板
 
+                    // 收集失败篇目，提供一键重试
+                    lastFailedArticles = [];
+                    const seenFailIdx = new Set();
+                    results.forEach(function (r) {
+                        if (r.success) return;
+                        let matchedIdx = (typeof r.index === "number" && r.index >= 0 && r.index < lastBatchInputArticles.length) ? r.index : -1;
+                        if (matchedIdx < 0 && r.link) {
+                            const rKey = normalizeLink(r.link);
+                            matchedIdx = lastBatchInputArticles.findIndex(function (a) { return normalizeLink(a.link) === rKey; });
+                        }
+                        if (matchedIdx >= 0 && !seenFailIdx.has(matchedIdx)) {
+                            seenFailIdx.add(matchedIdx);
+                            lastFailedArticles.push(lastBatchInputArticles[matchedIdx]);
+                        }
+                    });
+                    const retryBtn = document.getElementById("retry-failed-btn");
+                    if (retryBtn) {
+                        if (lastFailedArticles.length > 0) {
+                            retryBtn.textContent = `重试失败的 ${lastFailedArticles.length} 篇文章`;
+                            retryBtn.style.display = "";
+                            doneActions.style.display = "block";
+                        } else {
+                            retryBtn.style.display = "none";
+                        }
+                    }
+
                     if (t.status === "completed") {
                         statusEl.textContent = "导出完成";
                         currentEl.textContent = `成功 ${done} 篇${failed ? `，失败 ${failed} 篇` : ""}`;
@@ -2276,15 +2830,19 @@
 
         const base = orderedArticles(); // 顺序 = 页面当前排序，导出文件与表格保持一致
         const selectedCount = selectedLinks.size;
+        const yearOptionsHtml = getAvailableYears(base).map(function ([yr, cnt]) {
+            return `<option value="year:${yr}">${yr} 全年（1月1日~12月31日，${cnt} 篇）</option>`;
+        }).join("");
 
         Modal.open({
             title: "导出文章数据",
             content: `
                 <div style="font-size:13px;line-height:1.7;color:var(--archive-text-secondary);">
-                    <p style="margin:0 0 10px;">按时间范围筛选当前公众号已加载的文章，导出成数据表（Excel / CSV）；也可以直接把这批文章送进批量导出，导出全文合集。</p>
+                    <p style="margin:0 0 10px;">按时间范围筛选当前公众号已加载的文章，导出成数据表（Excel 含「文章数据 + 发文统计汇总」双表）；也可以直接把这批文章送进批量导出，导出全文合集。</p>
                     <div style="display:grid;grid-template-columns:96px 1fr;gap:10px 12px;align-items:center;">
                         <label style="font-weight:600;color:var(--archive-text);">时间范围</label>
                         <select id="ed-range" class="archive-input archive-input-sm" style="width:100%;">
+                            ${yearOptionsHtml}
                             <option value="365">近一年（365 天）</option>
                             <option value="180">近半年（180 天）</option>
                             <option value="90">近 90 天</option>
@@ -2310,6 +2868,7 @@
                     <div id="ed-stat" style="margin-top:12px;padding:8px 12px;border-radius:8px;background:var(--archive-bg);border:1px solid var(--archive-border);font-size:12.5px;"></div>
                     <p style="margin:8px 0 0;font-size:12px;color:var(--archive-text-secondary);">
                         表格列会按实际有数据的字段自动生成；阅读量 / 点赞量 / 在看数来自「导入数据包」或带互动数据的档案，微信读书通道同步的列表不含这些数字（对应列会省略）。
+                        需要去水印 / 企业专属汇报模板 / 全量数据代采？<a href="javascript:void(0)" onclick="if(window.Modal&&Modal.close)Modal.close();window.openCustomServiceModal&&window.openCustomServiceModal();" style="color:var(--archive-accent);font-weight:600;text-decoration:none;">联系作者定制 ›</a>
                     </p>
                     <div id="ed-progress" style="display:none;margin-top:12px;">
                         <div style="height:8px;border-radius:5px;background:var(--archive-bg);border:1px solid var(--archive-border);overflow:hidden;">
@@ -2342,12 +2901,26 @@ const rangeSel = document.getElementById("ed-range");
                 const dataBtn = document.getElementById("ed-export-data-btn");
                 const fullBtn = document.getElementById("ed-export-full-btn");
 
-                // 默认起止日期：今天 / 一年前
+                // 默认起止日期：今天 / 一年前（若主列表已选自定义区间则自动回填）
                 const pad = function (n) { return String(n).padStart(2, "0"); };
                 const now = new Date();
                 const yearAgo = new Date(now.getTime() - 365 * 86400 * 1000);
-                toEl.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-                fromEl.value = `${yearAgo.getFullYear()}-${pad(yearAgo.getMonth() + 1)}-${pad(yearAgo.getDate())}`;
+                toEl.value = customDateTo || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+                fromEl.value = customDateFrom || `${yearAgo.getFullYear()}-${pad(yearAgo.getMonth() + 1)}-${pad(yearAgo.getDate())}`;
+
+                // 自动联动主列表当前时间筛选状态
+                if (selectedDateFilter) {
+                    const mapped = selectedDateFilter.startsWith("days:")
+                        ? selectedDateFilter.slice(5)
+                        : selectedDateFilter;
+                    if (selectHasOption(rangeSel, mapped)) {
+                        rangeSel.value = mapped;
+                        const isCustom = mapped === "custom";
+                        [fromEl, toEl, fromLabel, toLabel].forEach(function (el) {
+                            el.style.display = isCustom ? "" : "none";
+                        });
+                    }
+                }
 
                 function setProgress(pct, text, isError) {
                     progBox.style.display = "block";
@@ -2374,6 +2947,11 @@ const rangeSel = document.getElementById("ed-range");
                         startTs = fromEl.value ? Math.floor(new Date(fromEl.value + "T00:00:00").getTime() / 1000) : 0;
                         endTs = toEl.value ? Math.floor(new Date(toEl.value + "T23:59:59").getTime() / 1000) : endTs;
                         label = `${fromEl.value || "最早"}_至_${toEl.value || "今天"}`;
+                    } else if (rangeVal.startsWith("year:")) {
+                        const yr = parseInt(rangeVal.slice(5), 10);
+                        startTs = Math.floor(new Date(yr, 0, 1, 0, 0, 0).getTime() / 1000);
+                        endTs = Math.floor(new Date(yr, 11, 31, 23, 59, 59).getTime() / 1000);
+                        label = `${yr}全年`;
                     } else {
                         const days = parseInt(rangeVal, 10) || 365;
                         startTs = Math.floor(Date.now() / 1000) - days * 86400;
@@ -2585,6 +3163,7 @@ const rangeSel = document.getElementById("ed-range");
         document.getElementById("sort-order-select").addEventListener("change", function (e) {
             sortOldestFirst = e.target.value === "oldest"; // 选「从旧到新」才需要反转
             saveExportPrefs({ sortOrder: e.target.value }); // 记住排序方向，刷新后保持
+            syncCustomSelect("sort-order-select");
             renderTable(false); // 排序变化必须全量重渲染
         });
 
@@ -2594,10 +3173,12 @@ const rangeSel = document.getElementById("ed-range");
             albumFilterSel.addEventListener("change", function (e) {
                 if (e.target.value === "__collect__") {
                     e.target.value = selectedAlbumId || "";
+                    syncCustomSelect("album-filter-select");
                     openImportAlbumModal(currentFakeId, currentAccountName);
                     return;
                 }
                 selectedAlbumId = e.target.value || "";
+                syncCustomSelect("album-filter-select");
                 renderTable(false);
             });
         }
@@ -2616,10 +3197,53 @@ const rangeSel = document.getElementById("ed-range");
             }
         });
 
+        // 时间筛选切换
+        const dateFilterSel = document.getElementById("date-filter-select");
+        if (dateFilterSel) {
+            dateFilterSel.addEventListener("change", function (e) {
+                if (e.target.value === "custom") {
+                    e.target.value = selectedDateFilter || "";
+                    syncCustomSelect("date-filter-select");
+                    openCustomDateFilterModal();
+                    return;
+                }
+                selectedDateFilter = e.target.value || "";
+                syncCustomSelect("date-filter-select");
+                renderTable(false);
+            });
+        }
+
         // 配图模式切换（缩略图 / 原图 / 无图）：记住选择，刷新后保持
         document.getElementById("image-mode").addEventListener("change", function (e) {
             saveExportPrefs({ imageMode: e.target.value });
+            syncCustomSelect("image-mode");
         });
+
+        // 命名模式切换（日期_标题 / 序号_标题 / 纯标题）：记住选择，刷新后保持
+        const namingModeEl = document.getElementById("naming-mode");
+        if (namingModeEl) {
+            namingModeEl.addEventListener("change", function (e) {
+                saveExportPrefs({ namingMode: e.target.value });
+                syncCustomSelect("naming-mode");
+            });
+        }
+
+        // 失败篇目一键重试
+        const retryFailedBtn = document.getElementById("retry-failed-btn");
+        if (retryFailedBtn) {
+            retryFailedBtn.addEventListener("click", function () {
+                if (!lastFailedArticles.length) {
+                    showToast("没有需要重试的失败文章", "info");
+                    return;
+                }
+                const fmts = lastBatchFormats.length ? lastBatchFormats.slice() : getSelectedFormats();
+                if (!fmts.length) {
+                    showToast("请至少选择一种导出格式", "warning");
+                    return;
+                }
+                startBatchExport(lastFailedArticles.slice(), fmts);
+            });
+        }
 
         // 批量导出
         document.getElementById("export-selected-btn").addEventListener("click", exportSelected);
@@ -3205,8 +3829,11 @@ const rangeSel = document.getElementById("ed-range");
                             if (resp.ok && resData.success) {
                                 Toast.show(resData.message || "链接导入成功", "success");
                                 Modal.close();
-                                // 切到目标公众号，直接看导入结果（switchAccount 会优先读本地缓存，秒开）
+                                // 刷新公众号下拉后再切换，确保新导入建档的公众号立即出现在下拉框中
                                 const goFid = resData.fakeid || targetFid;
+                                if (typeof window.onArticlesReactivated === "function") {
+                                    await window.onArticlesReactivated();
+                                }
                                 if (goFid) switchAccount(goFid);
                             } else {
                                 // 失败时把逐条失败原因也列出来，方便用户排查是哪条链接有问题
@@ -3258,8 +3885,11 @@ const rangeSel = document.getElementById("ed-range");
                             if (resp.ok && resData.success) {
                                 Toast.show(resData.message || "导入成功", "success");
                                 Modal.close();
-                                // 自动切换或刷新当前公众号
+                                // 刷新公众号下拉后再切换，确保新导入建档的公众号立即出现在下拉框中
                                 const targetFid = resData.fakeid || (accSelect && accSelect.value) || currentFakeId;
+                                if (typeof window.onArticlesReactivated === "function") {
+                                    await window.onArticlesReactivated();
+                                }
                                 if (targetFid) {
                                     switchAccount(targetFid);
                                 }

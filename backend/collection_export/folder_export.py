@@ -913,12 +913,41 @@ def _next_single_start(save_dir: Path) -> int:
     return max_idx + 1
 
 
+def _format_single_stem(art: Dict, idx: int, naming_mode: str, used_stems: set) -> str:
+    """按命名模式生成单篇导出文件名主干，并对重名自动追加 _2/_3 防覆盖。
+
+    naming_mode:
+      - date_title:  YYYY-MM-DD_标题（无有效日期时平滑退回 NN_标题）
+      - index_title: NN_标题
+      - title:       标题
+    """
+    clean_title = _sanitize_title(art.get("title") or "")
+    mode = (naming_mode or "date_title").strip().lower()
+    if mode == "date_title":
+        ct_str = str(art.get("create_time") or "").strip()
+        m_date = re.match(r"^(\d{4}-\d{2}-\d{2})", ct_str)
+        base = f"{m_date.group(1)}_{clean_title}" if m_date else f"{idx:02d}_{clean_title}"
+    elif mode == "title":
+        base = clean_title
+    else:
+        base = f"{idx:02d}_{clean_title}"
+
+    stem = base
+    dup = 2
+    while stem.lower() in used_stems:
+        stem = f"{base}_{dup}"
+        dup += 1
+    used_stems.add(stem.lower())
+    return stem
+
+
 def export_collection_folder(
     art_dirs: List[Path],
     formats: Optional[List[str]] = None,
     base_dir: Optional[Path] = None,
     author_name: str = "微信公众号",
     image_mode: str = "thumbnail",
+    naming_mode: str = "date_title",
 ) -> Dict[str, str]:
     """把逐篇文章目录导出为「总合集 + 分篇独立文章」合集文件夹。
 
@@ -1025,9 +1054,9 @@ def export_collection_folder(
     if "md" in want:
         try:
             d = _single_dir("Markdown")
+            used_stems = set()
             for i, art in enumerate(articles, start_idx):
-                clean_title = _sanitize_title(art["title"])
-                tags_str = ""
+                stem = _format_single_stem(art, i, naming_mode, used_stems)
                 # 单篇头部对齐 ZipExporter：标题 -> 原文 -> 原文链接 -> 正文
                 orig_parts = ["微信公众号", art["author"] or author_name]
                 if art["create_time"]:
@@ -1038,18 +1067,19 @@ def export_collection_folder(
                            + (f"**原文链接**：{art['url']}\n\n" if art["url"] else "")
                            + "---\n\n"
                            + body + f"\n\n> *{BRAND_FOOTER_NOTE}*\n")
-                (d / f"{i:02d}_{clean_title}.md").write_text(content, encoding="utf-8")
+                (d / f"{stem}.md").write_text(content, encoding="utf-8")
         except Exception as e:
             print(f"[collection_export] 单篇 Markdown 失败: {e}", flush=True)
 
     if "html" in want:
         try:
             d = _single_dir("HTML")
+            used_stems = set()
             for i, art in enumerate(articles, start_idx):
-                clean_title = _sanitize_title(art["title"])
+                stem = _format_single_stem(art, i, naming_mode, used_stems)
                 # 单篇 HTML 同样内嵌图片，保证从 ZIP 里不解压直接双击也能看图
                 html_text = _build_single_html(art, i, now_str, author_name)
-                (d / f"{i:02d}_{clean_title}.html").write_text(
+                (d / f"{stem}.html").write_text(
                     _inline_images_into_html(html_text, save_dir / "images"), encoding="utf-8")
         except Exception as e:
             print(f"[collection_export] 单篇 HTML 失败: {e}", flush=True)
@@ -1058,10 +1088,11 @@ def export_collection_folder(
         # 与 ZipExporter 一致：篇数较多时只在合并总文档提供，避免数千次浏览器启停
         try:
             d = _single_dir("PDF")
+            used_stems = set()
             for i, art in enumerate(articles, start_idx):
-                clean_title = _sanitize_title(art["title"])
+                stem = _format_single_stem(art, i, naming_mode, used_stems)
                 _render_pdf(_build_single_pdf_html(art, i, now_str, author_name),
-                            d / f"{i:02d}_{clean_title}.pdf", save_dir)
+                            d / f"{stem}.pdf", save_dir)
         except Exception as e:
             print(f"[collection_export] 单篇 PDF 失败: {e}", flush=True)
     elif "pdf" in want:
@@ -1071,22 +1102,24 @@ def export_collection_folder(
     if "docx" in want:
         try:
             d = _single_dir("Word")
+            used_stems = set()
             for i, art in enumerate(articles, start_idx):
-                clean_title = _sanitize_title(art["title"])
-                _build_single_docx(art, i, d / f"{i:02d}_{clean_title}.docx", author_name, save_dir)
+                stem = _format_single_stem(art, i, naming_mode, used_stems)
+                _build_single_docx(art, i, d / f"{stem}.docx", author_name, save_dir)
         except Exception as e:
             print(f"[collection_export] 单篇 Word 失败: {e}", flush=True)
 
     if "txt" in want:
         try:
             d = _single_dir("TXT")
+            used_stems = set()
             for i, art in enumerate(articles, start_idx):
-                clean_title = _sanitize_title(art["title"])
+                stem = _format_single_stem(art, i, naming_mode, used_stems)
                 time_line = f"发布时间：{art['create_time']}\n" if art["create_time"] else ""
                 body = _strip_dup_title(art.get("_md") or "", art["title"])
                 content = (f"标题：{art['title']}\n作者：{art['author'] or author_name}\n"
                            f"{time_line}原文链接：{art['url']}\n\n" + body + f"\n\n[{BRAND_FOOTER_NOTE}]\n")
-                (d / f"{i:02d}_{clean_title}.txt").write_text(content, encoding="utf-8")
+                (d / f"{stem}.txt").write_text(content, encoding="utf-8")
         except Exception as e:
             print(f"[collection_export] 单篇 TXT 失败: {e}", flush=True)
 

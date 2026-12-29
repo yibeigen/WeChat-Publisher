@@ -27,6 +27,7 @@ def export_collection(
     out_dir: Optional[Path] = None,
     author_name: str = "微信公众号",
     image_mode: str = "thumbnail",
+    naming_mode: str = "date_title",
 ) -> Dict[str, str]:
     """把一批文章目录导出为「合集文件夹」，返回 {格式: 绝对路径}。
 
@@ -39,4 +40,5 @@ def export_collection(
         base_dir=Path(out_dir) if out_dir else None,
         author_name=author_name,
         image_mode=image_mode,
+        naming_mode=naming_mode,
     )

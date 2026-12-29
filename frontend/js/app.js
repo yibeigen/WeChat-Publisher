@@ -92,16 +92,26 @@
      */
     function bindDriverCard() {
         const card = document.getElementById("archive-driver-status-card");
-        if (!card) return;
-        card.addEventListener("click", () => {
-            if (window.openMmtlsGuideModal) {
-                window.openMmtlsGuideModal();
-            } else if (window.openWechatCredentialModal) {
-                window.openWechatCredentialModal();
-            } else {
-                window.location.hash = "#articles";
-            }
-        });
+        if (card) {
+            card.addEventListener("click", () => {
+                if (window.openMmtlsGuideModal) {
+                    window.openMmtlsGuideModal();
+                } else if (window.openWechatCredentialModal) {
+                    window.openWechatCredentialModal();
+                } else {
+                    window.location.hash = "#articles";
+                }
+            });
+        }
+        const customBtn = document.getElementById("archive-custom-btn");
+        if (customBtn && !customBtn._customBound) {
+            customBtn._customBound = true;
+            customBtn.addEventListener("click", () => {
+                if (typeof window.openCustomServiceModal === "function") {
+                    window.openCustomServiceModal();
+                }
+            });
+        }
     }
 
     /**

@@ -1405,7 +1405,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
         for k, v in replacements.items():
             digest = digest.replace(k, v)
 
-    publish_time = int(datetime.now(timezone.utc).timestamp())
+    publish_time = 0
     # 提取微信文章中的发布时间戳 ct（忽略 0 等无效占位值）
     ct_match = re.search(r'\bct\s*=\s*["\']?(\d{9,13})["\']?', raw_html)
     if ct_match and int(ct_match.group(1)) > 0:
@@ -1416,6 +1416,17 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
         if pt_match and int(pt_match.group(1)) > 0:
             ts_val = int(pt_match.group(1))
             publish_time = ts_val // 1000 if ts_val > 100_000_000_000 else ts_val
+
+    # HTML 未提取到发布时间时，优先采用列表透传的真实发布时间兜底，最后才回退当前时间
+    if publish_time <= 0 and extra_meta and extra_meta.get("publish_time"):
+        try:
+            ext_ts = int(extra_meta.get("publish_time"))
+            if ext_ts > 0:
+                publish_time = ext_ts // 1000 if ext_ts > 100_000_000_000 else ext_ts
+        except (TypeError, ValueError):
+            pass
+    if publish_time <= 0:
+        publish_time = int(datetime.now(timezone.utc).timestamp())
 
     # 从 HTML 提取标题，增加多路 Fallback 兜底（属性顺序无关）
     page_title = ""

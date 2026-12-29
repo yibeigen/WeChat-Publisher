@@ -6,6 +6,7 @@
     <meta name="referrer" content="no-referrer">
     <!-- 站点图标：改用设计好的简化版 SVG（带 type 声明，浏览器优先按矢量渲染，任意尺寸都清晰） -->
     <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+    <link rel="alternate icon" href="/favicon.ico">
     <title>博萃 · 微信公众号文章出版归档</title>
     <meta name="description" content="博萃 (BoCui) · 微信公众号文章出版归档工具：微信读书同步、全量历史导出、出版级排版、RSS 订阅">
     <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
@@ -13,7 +14,7 @@
     <noscript><link href="https://fonts.loli.net/css2?family=Noto+Serif+SC:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
     <link rel="stylesheet" href="/css/style.css?v=20261225_03">
     <link rel="stylesheet" href="/css/wechat-theme.css?v=20261225_02">
-    <link rel="stylesheet" href="/css/archive-theme.css?v=20261225_04">
+    <link rel="stylesheet" href="/css/archive-theme.css?v=20261229_02">
 </head>
 <body class="wechat-theme">
     <div id="app" class="archive-app">
@@ -48,6 +49,11 @@
                             <div class="archive-account-status" id="archive-account-status">检测中...</div>
                         </div>
                     </div>
+                    <!-- 定制服务入口 -->
+                    <button class="archive-header-btn" id="archive-custom-btn" title="全量数据代采 / 企业定制排版 / 爬虫与工具二开">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
+                        <span>定制服务</span>
+                    </button>
                     <!-- 软件激活授权按钮 -->
                     <button class="archive-header-btn" id="archive-license-btn" title="软件授权激活">
                         <span id="archive-license-icon" style="display:inline-flex;align-items:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg></span>
@@ -99,18 +105,18 @@
     <!-- 公共工具 JS -->
     <script src="/js/utils/toast.js?v=20261225_03"></script>
     <script src="/js/utils/modal.js?v=20261221_03"></script>
-    <script src="/js/utils/license.js?v=20261225_03"></script>
+    <script src="/js/utils/license.js?v=20261229_01"></script>
     <script src="/js/utils/updater.js?v=20261225_03"></script>
     <script src="/js/api.js?v=20261221_03"></script>
 
     <!-- 微信公众号核心页面组件 -->
-    <script src="/js/components/accounts.js?v=20261225_02"></script>
-    <script src="/js/components/articles.js?v=20261225_09"></script>
+    <script src="/js/components/accounts.js?v=20261229_01"></script>
+    <script src="/js/components/articles.js?v=20261229_06"></script>
     <script src="/js/components/link_download.js?v=20261225_06"></script>
     <script src="/js/components/rss.js?v=20261225_02"></script>
-    <script src="/js/components/about.js?v=20261225_02"></script>
+    <script src="/js/components/about.js?v=20261229_01"></script>
 
     <script src="/js/router.js?v=20261225_04"></script>
-    <script src="/js/app.js?v=20261225_03"></script>
+    <script src="/js/app.js?v=20261229_01"></script>
 </body>
 </html>

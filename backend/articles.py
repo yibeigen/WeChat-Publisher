@@ -539,11 +539,12 @@ def _fetch_articles_page(fakeid: str, begin: int, count: int, keyword: str = "",
                 "id": review_id,
             })
 
-    # 【全量抓取修复·关键三】consumed = 本页从微信读书实际消费的"原始条目数"。
-    # 必须用它来推进 offset，而不能用去重后的 len(articles)：解析环节会过滤掉
-    # 无标题 / 重复 / keyword 不匹配的条目，两者通常不相等，用 len(articles)
-    # 推进会偏移或漏页。前端拿到 consumed 后按它推进 begin。
-    consumed = len(raw_items)
+    # 【多图文断档修复】微信读书 mp/chapters 的 offset / count 均按「群发批次（推送槽位）」
+    # 计数，而不是展开后的文章总篇数。一推多文时（如一次群发 3 篇），offset=0&count=50
+    # 会返回 100~150+ 条 raw_items，但下一页的正确起点仍是 offset=50（即 begin + eff_count）。
+    # 旧代码用 consumed = len(raw_items) 推进 offset，会导致一推多文的公众号直接跳过几十到上百次
+    # 群发（表现为中间数月文章整段断档），并提前撞上 offset<500 窗口上限。
+    consumed = eff_count if (chapters_http_ok and raw_items) else len(raw_items)
     total_count = begin + consumed
     can_continue = 1 if has_more else 0
 
@@ -634,6 +635,7 @@ def get_cached_article_list(fakeid):
             "fakeid": fakeid,
             "articles": articles,
             "done": bool(data.get("done")),
+            "next_offset": max(0, int(data.get("next_offset") or 0)),
             "updated_at": data.get("updated_at", 0),
             "nickname": data.get("nickname", ""),
             "is_imported": bool(data.get("is_imported") or str(fakeid).startswith("IMP_")),
@@ -649,12 +651,14 @@ def save_cached_article_list(fakeid):
     data = request.get_json() or {}
     articles = data.get("articles") or []
 
-    # 保留已有缓存中的合集标签（albums），避免微信读书重新同步后把已归类的合集信息覆盖丢失
+    # 保留已有缓存中的合集标签（albums）及导入标记（is_imported），避免重新同步后丢失
     cache_path = _article_list_path(fakeid)
+    preserve_imported = False
     if cache_path.exists():
         try:
             from backend.downloader import article_identity_key
             old_payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            preserve_imported = bool(old_payload.get("is_imported"))
             old_articles = old_payload.get("articles") or []
             old_by_link = {}
             old_by_title = {}
@@ -680,15 +684,24 @@ def save_cached_article_list(fakeid):
         except Exception:
             pass
 
+    try:
+        next_offset = max(0, int(data.get("next_offset") or 0))
+    except (TypeError, ValueError):
+        next_offset = 0
+
     payload = {
         "fakeid": fakeid,
         "nickname": data.get("nickname") or "",
         # done=False 表示上次没抓完（限频中断），前端下次会提示用户续拉
         "done": bool(data.get("done")),
+        # 记录真实的微信读书分页游标（群发槽位 offset），断点续拉时不能用文章篇数替代
+        "next_offset": 0 if data.get("done") else next_offset,
         "updated_at": time.time(),
         "count": len(articles),
         "articles": articles,
     }
+    if preserve_imported or data.get("is_imported"):
+        payload["is_imported"] = True
     try:
         ARTICLE_LIST_DIR.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(
@@ -1082,29 +1095,16 @@ def get_articles(fakeid):
             #     若重新联网抓，很可能只抓到窗口内的少量文章，把导入数据覆盖掉）。
             bypass_cache = refresh and not cache_imported and not is_native_mode
 
-            # 【自我截断修复 · 2026-10-21】旧实现只要缓存文件存在就无条件用缓存应答分页。
-            # 但前端是"每抓完一页就立刻落盘一次"（增量落盘，防止中途刷新丢数据），
-            # 于是第 2 页请求一进来就被这份"只有 50 篇的缓存"拦住 → 返回空页 +
-            # can_msg_continue=0 → 前端误判"已到尽头"，正好抓到 PAGE_SIZE(50) 篇
-            # 就显示"已加载全部历史文章（本地归档）"。
-            # 修复后只在下面两种情况下才用缓存应答：
-            #   a) 缓存已确认抓完整（done=True）→ 直接分页返回，秒开不联网；
-            #   b) 缓存尚未抓完，但本次 begin 仍落在缓存已覆盖的范围内 → 先把本地
-            #      已有的部分返回给前端，并回传 can_msg_continue=1 告诉它"后面还有"，
-            #      让它继续往后翻；一旦 begin 越过缓存末尾，条件不再成立，
-            #      请求会自然落到下方真实通道，从离线断点继续往后抓。
-            cache_covers_begin = begin < len(cached_articles)
-            if (not bypass_cache) and ((cached_articles and (cache_done or cache_covers_begin)) or is_native_mode):
+            # 【增量缓存自拦截修复】仅在缓存已完整（done=True）或本地导入/直连模式下才由缓存应答。
+            # 未抓完（done=False）的增量缓存按“文章篇数”存放，而微信读书的 begin 是“群发槽位 offset”：
+            # 一推多文时第 1 页（offset=0, count=50）就会落盘 100+ 篇文章，旧代码判断
+            # begin < len(cached_articles)（50 < 150）为真，把第 2 页强行拦回缓存直到 begin=150，
+            # 导致再次跳过 offset=50~149 的整段历史文章。
+            if (not bypass_cache) and ((cached_articles and cache_done) or is_native_mode):
                 if keyword:
                     cached_articles = [a for a in cached_articles if keyword.lower() in (a.get("title") or "").lower()]
                 paged = cached_articles[begin:begin + count]
-                if cache_done or is_native_mode:
-                    # 已确认完整（或本地导入档案）：按缓存长度正常判断是否还有下一页
-                    can_continue = 1 if (begin + count) < len(cached_articles) else 0
-                else:
-                    # 只抓到一部分：本页给的是本地已有数据，后面还有没抓到的，
-                    # 必须让前端继续翻页，否则又会"正好 50 篇就认为加载完毕"
-                    can_continue = 1
+                can_continue = 1 if (begin + count) < len(cached_articles) else 0
                 return jsonify({
                     "articles": paged,
                     "total": len(cached_articles),
@@ -1113,7 +1113,7 @@ def get_articles(fakeid):
                     "count": len(paged),
                     "consumed": len(paged),
                     "channel": "import" if cache_imported else "native",
-                    "is_full_history": cache_done or is_native_mode,
+                    "is_full_history": True,
                 })
         except Exception as e:
             logger.error("[Articles API] 读取本地文章缓存失败: %s", e)
@@ -1309,6 +1309,10 @@ def start_download():
     # 导出格式选择：允许值 md/html/txt/pdf/docx；空列表或缺失 = 按全局设置全量生成
     formats = data.get("formats") or []
     formats = [f for f in formats if f in ("md", "html", "txt", "pdf", "docx")]
+    # 文件命名模式：date_title(日期_标题) / index_title(序号_标题) / title(纯标题)
+    naming_mode = str(data.get("naming_mode") or "date_title").strip().lower()
+    if naming_mode not in ("date_title", "index_title", "title"):
+        naming_mode = "date_title"
     # 配图模式三档：thumbnail缩略图 / original原图 / none无图（兼容旧版布尔 auto_save_images）
     image_mode = data.get("image_mode")
     if image_mode not in ("thumbnail", "original", "none"):
@@ -1341,6 +1345,7 @@ def start_download():
             "formats": set(formats) if formats else None,
             "auto_save_images": auto_save_images,
             "image_mode": image_mode,
+            "naming_mode": naming_mode,
         },
         daemon=True,
     )
@@ -1449,6 +1454,11 @@ def download_one():
     image_mode = data.get("image_mode")
     if image_mode not in ("thumbnail", "original", "none"):
         image_mode = None
+    publish_time = data.get("publish_time")
+    try:
+        publish_time = int(publish_time) if publish_time else 0
+    except (TypeError, ValueError):
+        publish_time = 0
 
     # 【进度条支持】前端可传 task_id：后端把单篇下载的阶段进度写进任务表，
     # 前端用同一个 /download-status/<task_id> 轮询，就能在等待同步响应期间画出真实进度条。
@@ -1502,6 +1512,7 @@ def download_one():
             formats={fmt},
             use_cache=True,
             image_mode=image_mode,
+            extra_meta={"publish_time": publish_time} if publish_time > 0 else None,
             progress_cb=progress_cb,
         )
     except Exception as e:
@@ -1594,30 +1605,77 @@ def export_article_data():
             return 0
 
     all_rows = []
+    month_counts = {}
+    album_counts = {}
+    untagged_count = 0
+    valid_ts_list = []
+    original_count = 0
+    total_reads = 0
+    max_reads = 0
+    total_likes = 0
+
     for i, a in enumerate(articles, 1):
         try:
             ts = _to_int(a.get("update_time") or a.get("publish_time") or 0)
+            if ts > 100_000_000_000:
+                ts //= 1000
         except (TypeError, ValueError):
             ts = 0
-        pub = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts > 0 else ""
+        if ts > 0:
+            dt = datetime.fromtimestamp(ts)
+            pub = dt.strftime("%Y-%m-%d %H:%M")
+            ym = dt.strftime("%Y-%m")
+            month_counts[ym] = month_counts.get(ym, 0) + 1
+            valid_ts_list.append(ts)
+        else:
+            pub = ""
+
+        # 提取所属合集名称
+        raw_albums = a.get("albums")
+        album_names = []
+        if isinstance(raw_albums, list):
+            seen_alb = set()
+            for alb in raw_albums:
+                if isinstance(alb, dict):
+                    t = str(alb.get("title") or alb.get("id") or "").strip()
+                    if t and t not in seen_alb:
+                        seen_alb.add(t)
+                        album_names.append(t)
+                        album_counts[t] = album_counts.get(t, 0) + 1
+        if not album_names:
+            untagged_count += 1
+        album_str = " / ".join(album_names)
+
+        reads = _to_int(a.get("read_num"))
+        likes = _to_int(a.get("like_num"))
+        looking = _to_int(a.get("looking_num"))
+        is_orig = bool(a.get("is_original"))
+        if is_orig:
+            original_count += 1
+        total_reads += reads
+        if reads > max_reads:
+            max_reads = reads
+        total_likes += likes
+
         all_rows.append([
             i,
             (a.get("title") or "").strip(),
             pub,
+            album_str,
             (a.get("link") or "").strip(),
             (a.get("author") or "").strip(),
             (a.get("digest") or "").strip(),
-            _to_int(a.get("read_num")),
-            _to_int(a.get("like_num")),
-            _to_int(a.get("looking_num")),
-            "是" if a.get("is_original") else "",
+            reads,
+            likes,
+            looking,
+            "是" if is_orig else "",
             account_name,
         ])
 
-    all_headers = ["序号", "标题", "发布时间", "链接", "作者", "摘要",
+    all_headers = ["序号", "标题", "发布时间", "所属合集", "链接", "作者", "摘要",
                    "阅读量", "点赞量", "在看数", "原创", "公众号"]
-    col_widths = [6, 60, 18, 46, 14, 40, 10, 10, 10, 8, 18]
-    always_keep = {0, 1, 2, 3, 10}  # 序号/标题/发布时间/链接/公众号
+    col_widths = [6, 58, 18, 22, 46, 14, 38, 10, 10, 10, 8, 18]
+    always_keep = {0, 1, 2, 4, 11}  # 序号/标题/发布时间/链接/公众号
     keep_idx = [idx for idx in range(len(all_headers))
                 if idx in always_keep or any(r[idx] not in ("", 0, None) for r in all_rows)]
     headers = [all_headers[i] for i in keep_idx]
@@ -1637,7 +1695,7 @@ def export_article_data():
     if "xlsx" in want:
         try:
             from openpyxl import Workbook
-            from openpyxl.styles import Font
+            from openpyxl.styles import Font, PatternFill
             wb = Workbook()
             ws = wb.active
             ws.title = "文章数据"
@@ -1649,6 +1707,91 @@ def export_article_data():
             ws.freeze_panes = "A2"
             for idx, width in enumerate(col_widths, 1):
                 ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = width
+
+            # ── 第 2 个工作表：发文统计汇总（方便年度汇报与直接插入月度趋势图）──
+            ws_stat = wb.create_sheet(title="发文统计汇总")
+            total_n = len(rows)
+            section_font = Font(bold=True, size=12)
+            header_font = Font(bold=True)
+            header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+
+            ws_stat.append(["核心指标概览", "统计结果"])
+            ws_stat.cell(row=1, column=1).font = section_font
+            ws_stat.cell(row=1, column=2).font = header_font
+            ws_stat.cell(row=1, column=1).fill = header_fill
+            ws_stat.cell(row=1, column=2).fill = header_fill
+
+            span_str = (
+                f"{datetime.fromtimestamp(min(valid_ts_list)).strftime('%Y-%m-%d')} ~ "
+                f"{datetime.fromtimestamp(max(valid_ts_list)).strftime('%Y-%m-%d')}"
+                if valid_ts_list else "无有效发布时间"
+            )
+            orig_ratio = f"{(original_count / total_n * 100):.1f}%" if total_n else "0.0%"
+            summary_rows = [
+                ["公众号名称", account_name],
+                ["统计范围", range_label or "全部已选文章"],
+                ["文章总篇数", total_n],
+                ["实际发文时间跨度", span_str],
+                ["原创篇数 / 占比", f"{original_count} 篇（{orig_ratio}）"],
+                ["涉及合集 / 栏目数", len(album_counts)],
+            ]
+            if total_reads > 0:
+                summary_rows.extend([
+                    ["累计阅读量", total_reads],
+                    ["篇均阅读量", round(total_reads / total_n, 1) if total_n else 0],
+                    ["最高单篇阅读量", max_reads],
+                    ["累计点赞量", total_likes],
+                ])
+            for sr in summary_rows:
+                ws_stat.append(sr)
+
+            # 按月份发文统计表（按 YYYY-MM 升序，框选即可插柱状图/折线图）
+            ws_stat.append([])
+            r_month_title = ws_stat.max_row + 1
+            ws_stat.append(["按月份发文统计"])
+            ws_stat.cell(row=r_month_title, column=1).font = section_font
+            r_month_hdr = ws_stat.max_row + 1
+            ws_stat.append(["月份", "发文篇数", "占总数比例"])
+            for c in range(1, 4):
+                cell = ws_stat.cell(row=r_month_hdr, column=c)
+                cell.font = header_font
+                cell.fill = header_fill
+            for ym in sorted(month_counts.keys()):
+                cnt = month_counts[ym]
+                pct = f"{(cnt / total_n * 100):.1f}%" if total_n else "0.0%"
+                ws_stat.append([ym, cnt, pct])
+            no_ts_cnt = total_n - sum(month_counts.values())
+            if no_ts_cnt > 0:
+                pct = f"{(no_ts_cnt / total_n * 100):.1f}%" if total_n else "0.0%"
+                ws_stat.append(["无发布时间（如置顶）", no_ts_cnt, pct])
+            r_total = ws_stat.max_row + 1
+            ws_stat.append(["合计", total_n, "100.0%" if total_n else "0.0%"])
+            for c in range(1, 4):
+                ws_stat.cell(row=r_total, column=c).font = header_font
+
+            # 按合集 / 栏目分布表（仅当至少有 1 篇文章带有合集标签时输出）
+            if album_counts:
+                ws_stat.append([])
+                r_alb_title = ws_stat.max_row + 1
+                ws_stat.append(["按合集 / 栏目分布"])
+                ws_stat.cell(row=r_alb_title, column=1).font = section_font
+                r_alb_hdr = ws_stat.max_row + 1
+                ws_stat.append(["合集 / 栏目", "文章篇数", "占总数比例"])
+                for c in range(1, 4):
+                    cell = ws_stat.cell(row=r_alb_hdr, column=c)
+                    cell.font = header_font
+                    cell.fill = header_fill
+                for alb_name, cnt in sorted(album_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                    pct = f"{(cnt / total_n * 100):.1f}%" if total_n else "0.0%"
+                    ws_stat.append([alb_name, cnt, pct])
+                if untagged_count > 0:
+                    pct = f"{(untagged_count / total_n * 100):.1f}%" if total_n else "0.0%"
+                    ws_stat.append(["未归入合集", untagged_count, pct])
+
+            ws_stat.column_dimensions["A"].width = 28
+            ws_stat.column_dimensions["B"].width = 26
+            ws_stat.column_dimensions["C"].width = 16
+
             xlsx_path = out_dir / f"{base}.xlsx"
             wb.save(xlsx_path)
             files["xlsx"] = xlsx_path
@@ -2215,7 +2358,7 @@ def _build_export_bundle(folder_abs: str, download_dir: Path, formats=None) -> d
     return {"folder": rel, "name": folder.name, "sub_dirs": sub_dirs}
 
 
-def _do_batch_download(task_id: str, articles: list, account_name: str, formats=None, auto_save_images=None, image_mode=None):
+def _do_batch_download(task_id: str, articles: list, account_name: str, formats=None, auto_save_images=None, image_mode=None, naming_mode: str = "date_title"):
     """执行批量下载（后台线程）
 
     formats / auto_save_images / image_mode 由前端导出面板透传：
@@ -2257,7 +2400,7 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                 with _download_lock:
                     _download_tasks[task_id]["failed"] += 1
                     _download_tasks[task_id]["results"].append({
-                        "title": title, "success": False, "error": "无链接"
+                        "title": title, "success": False, "error": "无链接", "index": i, "link": link
                     })
                 continue
 
@@ -2273,6 +2416,7 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                         "like_num": article.get("like_num"),
                         "looking_num": article.get("looking_num"),
                         "author": article.get("author"),
+                        "publish_time": article.get("update_time") or article.get("publish_time"),
                     }
                     result = download_single_article(
                         link, out_dir, title,
@@ -2300,13 +2444,15 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                     _download_tasks[task_id]["completed"] += 1
                     _download_tasks[task_id]["current"] = f"已完成：{title}"
                     _download_tasks[task_id]["results"].append({
-                        "title": title, "success": True, "path": downloaded_path or str(out_dir / title)
+                        "title": title, "success": True, "path": downloaded_path or str(out_dir / title),
+                        "index": i, "link": link,
                     })
                 else:
                     _download_tasks[task_id]["failed"] += 1
                     _download_tasks[task_id]["current"] = f"下载失败：{title}"
                     _download_tasks[task_id]["results"].append({
-                        "title": title, "success": False, "error": error_msg
+                        "title": title, "success": False, "error": error_msg,
+                        "index": i, "link": link,
                     })
 
             real_account = result.get("author") or (account_name if account_name != "url_download" else "链接下载")
@@ -2375,6 +2521,7 @@ def _do_batch_download(task_id: str, articles: list, account_name: str, formats=
                     out_dir=coll_out_dir,
                     author_name=account_name,
                     image_mode=image_mode or "compressed",
+                    naming_mode=naming_mode,
                 )
                 # 取出导出文件夹的绝对路径（特殊键 _folder）；它只用于定位整包 ZIP 目标，
                 # 必须先剔除再遍历，否则会被误当成一种"导出格式"渲染出错误的下载按钮。

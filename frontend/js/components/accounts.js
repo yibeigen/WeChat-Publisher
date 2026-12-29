@@ -32,9 +32,8 @@
 
                 <!-- 主输入指令栏 -->
                 <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-                    <input type="text" id="direct-acc-name" class="archive-input" placeholder="粘贴该公众号任意一篇文章链接（推荐 · 自动提取头像与 ID），或输入公众号名称" style="min-width:280px;flex:1;">
-                    <input type="text" id="direct-acc-id" class="archive-input" placeholder="微信号 / fakeid（选填）" style="flex:0 0 185px;min-width:150px;">
-                    <button id="direct-acc-btn" class="archive-btn archive-btn-accent" style="padding:0 20px;">解析并建档</button>
+                    <input type="text" id="direct-acc-name" class="archive-input" placeholder="粘贴目标公众号任意一篇文章链接（自动识别头像与 ID），或输入公众号名称" style="min-width:260px;flex:1;">
+                    <button id="direct-acc-btn" class="archive-btn archive-btn-accent" style="padding:0 22px;">解析并建档</button>
                 </div>
                 <div style="font-size:12px;line-height:1.6;color:var(--archive-text-muted);margin-top:8px;">
                     微信底层接口以 <code>__biz</code> 识别公众号：贴任意推文链接可精准解析真实 ID；建档后点击卡片「查看文章」即可用微信读书通道同步历史推文或按合集采集。
@@ -69,16 +68,14 @@
         if (directBtn) {
             directBtn.addEventListener("click", async () => {
                 const nameInput = document.getElementById("direct-acc-name");
-                const idInput = document.getElementById("direct-acc-id");
                 const statusEl = document.getElementById("direct-acc-status");
                 const nickname = (nameInput?.value || "").trim();
-                const fakeid = (idInput?.value || "").trim();
-                if (!nickname && !fakeid) {
+                if (!nickname) {
                     if (statusEl) {
                         statusEl.style.display = "block";
                         statusEl.innerHTML = `
                             <div class="tactical-status-box error">
-                                <span class="tactical-tag error">[ALERT]</span> 请输入公众号名称或粘贴文章链接
+                                请粘贴公众号文章链接，或输入公众号名称
                             </div>
                         `;
                     }
@@ -89,7 +86,7 @@
                     statusEl.style.display = "block";
                     statusEl.innerHTML = `
                         <div class="tactical-status-box loading">
-                            <span class="tactical-tag">[PARSING]</span> 正在解析公众号官方唯一标识 fakeid 与元数据...
+                            正在解析公众号信息与唯一标识…
                         </div>
                     `;
                 }
@@ -97,33 +94,32 @@
                     const res = await fetch("/api/accounts/add-direct", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ nickname, fakeid })
+                        body: JSON.stringify({ nickname })
                     });
                     const data = await res.json();
                     if (data.success) {
                         const accName = data.account?.name || data.nickname || nickname;
-                        const realFid = data.account?.fakeid || data.fakeid || fakeid;
+                        const realFid = data.account?.fakeid || data.fakeid || "";
                         if (statusEl) {
                             statusEl.style.display = "block";
                             statusEl.innerHTML = `
                                 <div class="tactical-status-box success">
                                     <div class="tactical-status-header">
-                                        <span class="tactical-tag success">[STATUS // 档案建立成功]</span>
+                                        <span class="tactical-tag success">建档成功</span>
                                         <span class="tactical-time">${new Date().toLocaleTimeString()}</span>
                                     </div>
                                     <div class="tactical-status-content">
-                                        已成功建立公众号 <strong>「${escapeHtml(accName)}」</strong> 本地直连归档
-                                        ${realFid ? `<span class="tactical-chip">fakeid: ${escapeHtml(realFid)}</span>` : ''}
+                                        已建立公众号 <strong>「${escapeHtml(accName)}」</strong> 本地档案
+                                        ${realFid ? `<span class="tactical-chip">ID: ${escapeHtml(realFid)}</span>` : ''}
                                     </div>
                                     <div class="tactical-status-actions">
-                                        <a href="#articles" class="archive-btn archive-btn-primary archive-btn-sm">[立即进入文章下载]</a>
-                                        <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" onclick="document.getElementById('direct-acc-status').style.display='none'">[关闭提示]</button>
+                                        <a href="#articles?fake_id=${encodeURIComponent(realFid)}" class="archive-btn archive-btn-primary archive-btn-sm">查看文章</a>
+                                        <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" onclick="document.getElementById('direct-acc-status').style.display='none'">关闭</button>
                                     </div>
                                 </div>
                             `;
                         }
                         nameInput.value = "";
-                        if (idInput) idInput.value = "";
                         loadAccounts();
                     } else {
                         if (statusEl) {
@@ -131,8 +127,8 @@
                             statusEl.innerHTML = `
                                 <div class="tactical-status-box error">
                                     <div class="tactical-status-header">
-                                        <span class="tactical-tag error">[ERROR // 创建档案失败]</span>
-                                        <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" style="padding:2px 8px;font-size:11px;" onclick="document.getElementById('direct-acc-status').style.display='none'">[关闭]</button>
+                                        <span class="tactical-tag error">建档失败</span>
+                                        <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" style="padding:2px 8px;font-size:11px;" onclick="document.getElementById('direct-acc-status').style.display='none'">关闭</button>
                                     </div>
                                     <div class="tactical-status-content">${escapeHtml(data.error || "创建档案失败，请检查链接或网络")}</div>
                                 </div>
@@ -144,7 +140,7 @@
                         statusEl.style.display = "block";
                         statusEl.innerHTML = `
                             <div class="tactical-status-box error">
-                                <span class="tactical-tag error">[ERROR]</span> 网络请求失败，请检查后端运行状态
+                                网络请求失败，请检查后端运行状态
                             </div>
                         `;
                     }

@@ -25,6 +25,25 @@
         qrReward: "assets/reward_qr.png",    // 方形卡片：赞赏码 + 文案 + 落款
     };
 
+    const CUSTOM_SERVICES = [
+        {
+            title: "全量历史与互动数据代采",
+            desc: "突破单号窗口限制，代采公众号全量历史文章及阅读量、点赞、在看等数据报表。",
+        },
+        {
+            title: "企业专属排版与去水印",
+            desc: "定制公司汇报级 Word / PDF / 电子书模板、去除页脚水印、按部门/栏目规范归档。",
+        },
+        {
+            title: "多平台爬虫与定时监控",
+            desc: "公众号、知乎、小红书、抖音、企微及行业网站定向采集、增量监控与入库对接。",
+        },
+        {
+            title: "AI 知识库语料与工具二开",
+            desc: "Dify / FastGPT / 扣子 / 企业 RAG 结构化语料清洗交付，及本软件私有功能二开。",
+        },
+    ];
+
     /* ── 复制到剪贴板 ───────────────────────────────────────────
        与 accounts.js / rss.js 里的 copyText 同思路：优先用 Clipboard API，
        失败（非 https 环境或旧浏览器）时退回 textarea + execCommand。 */
@@ -183,6 +202,66 @@
         });
     }
 
+    /* ── 打开定制开发与数据采集服务弹窗 ───────────────────────── */
+    function openCustomServiceModal() {
+        const cardsHtml = CUSTOM_SERVICES.map((item) => `
+            <div style="background:#f8fafc;border:1px solid ${BORDER};border-radius:10px;padding:12px 13px;">
+                <div style="font-size:13px;font-weight:700;color:${TEXT_MAIN};margin-bottom:4px;">${item.title}</div>
+                <div style="font-size:12px;color:#475569;line-height:1.55;">${item.desc}</div>
+            </div>`).join("");
+
+        Modal.open({
+            title: "定制开发与数据采集服务",
+            content: `
+                <!-- 顶部作者名片 -->
+                <div style="display:flex;align-items:center;gap:14px;">
+                    <img src="assets/avatar.png" alt="作者头像"
+                         style="width:52px;height:52px;border-radius:12px;object-fit:cover;border:1px solid ${BORDER};flex-shrink:0;"
+                         onerror="this.style.display='none'">
+                    <div style="min-width:0;">
+                        <div style="font-weight:700;font-size:15px;color:${TEXT_MAIN};">
+                            ${AUTHOR.name}
+                            <span style="font-weight:500;font-size:12px;color:${TEXT_SUB};">${AUTHOR.handle}</span>
+                        </div>
+                        <div style="font-size:12.5px;color:${TEXT_SUB};margin-top:3px;line-height:1.5;">
+                            专注公众号与多平台数据采集、企业归档排版及自动化工具定制
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 4 项核心定制方向 -->
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:16px;">
+                    ${cardsHtml}
+                </div>
+
+                <!-- 联系方式 -->
+                <div style="margin-top:16px;border-top:1px solid ${BORDER};padding-top:6px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid ${BORDER};flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">
+                            <span style="flex-shrink:0;width:58px;font-size:13px;color:${TEXT_SUB};">作者微信</span>
+                            <span style="font-weight:700;color:${TEXT_MAIN};font-size:13.5px;">${AUTHOR.wechat}</span>
+                            <span style="font-size:11.5px;font-weight:600;color:#059669;background:#ecfdf5;border:1px solid #a7f3d0;padding:1px 7px;border-radius:999px;">添加请备注：博萃定制</span>
+                        </div>
+                        ${copyBtn(AUTHOR.wechat, "作者微信号")}
+                    </div>
+                    ${contactRow("联系 QQ", AUTHOR.qq, copyBtn(AUTHOR.qq, "QQ 号"), true)}
+                </div>
+
+                <!-- 公众号横幅二维码（点击放大） -->
+                <div style="margin-top:14px;padding:10px;background:#ffffff;border:1px solid ${BORDER};border-radius:10px;text-align:center;">
+                    <div role="button" tabindex="0" title="点击放大二维码"
+                         onclick="aboutZoomImage('${AUTHOR.qrAccount}','公众号二维码')"
+                         onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();aboutZoomImage('${AUTHOR.qrAccount}','公众号二维码');}"
+                         style="cursor:zoom-in;display:inline-block;max-width:100%;">
+                        <img src="${AUTHOR.qrAccount}" alt="公众号二维码" style="width:100%;max-width:340px;height:auto;display:block;border-radius:6px;">
+                    </div>
+                    <div style="margin-top:6px;font-size:12px;color:${TEXT_SUB};">关注公众号「${AUTHOR.account}」或点击二维码放大查看</div>
+                </div>
+            `,
+            onClose: closeImageLightbox,
+        });
+    }
+
     /* ── 渲染「关于」页面 ────────────────────────────────────── */
     window.renderAboutPage = function (container) {
         if (!container) container = document.getElementById("page-container");
@@ -227,6 +306,25 @@
                         </div>
                         <span class="archive-author-more">查看作者信息 ›</span>
                     </div>
+                </div>
+            </div>
+
+            <div class="archive-section-card">
+                <h2 class="archive-section-title">定制开发与数据服务</h2>
+                <p style="line-height:1.7;color:var(--archive-text-secondary);margin:0 0 12px;">
+                    如果您有企业级批量采集、年终汇报排版或工具私有化定制需求，可直接联系作者沟通方案：
+                </p>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:14px;">
+                    ${CUSTOM_SERVICES.map((item) => `
+                        <div style="padding:11px 13px;border-radius:10px;background:var(--archive-surface-subtle);border:1px solid var(--archive-border);">
+                            <div style="font-size:13px;font-weight:700;color:var(--archive-text);margin-bottom:3px;">${item.title}</div>
+                            <div style="font-size:12px;color:var(--archive-text-secondary);line-height:1.55;">${item.desc}</div>
+                        </div>`).join("")}
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <button type="button" class="archive-btn archive-btn-primary archive-btn-sm" onclick="aboutCopy('${AUTHOR.wechat}','作者微信号')">复制作者微信 (${AUTHOR.wechat})</button>
+                    <button type="button" class="archive-btn archive-btn-secondary archive-btn-sm" onclick="aboutOpenCustom()">查看定制详情 ›</button>
+                    <span style="font-size:12px;color:var(--archive-text-muted);">添加微信请备注：博萃定制</span>
                 </div>
             </div>
 
@@ -304,6 +402,8 @@
        IIFE 内部的函数默认外部看不见，必须显式挂到 window 上，
        模板字符串里的 onclick="aboutXxx(...)" 才找得到。 */
     window.aboutOpenAuthor = openAuthorModal;
+    window.aboutOpenCustom = openCustomServiceModal;
+    window.openCustomServiceModal = openCustomServiceModal;
     window.aboutZoomImage = openImageLightbox;
     window.aboutCopy = copyText;
 })();

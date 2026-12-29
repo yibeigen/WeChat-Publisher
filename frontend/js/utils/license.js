@@ -97,6 +97,9 @@
                         <img src="/assets/wechat_qr.png" alt="微信公众号【艺杯羹】" style="width:100%;max-width:340px;height:auto;display:block;border-radius:6px;">
                     </div>
                     <div style="font-size:12px;color:#6b7280;">微信公众号：<b>艺杯羹</b> · 专注实用高效桌面工具</div>
+                    <div style="font-size:11.5px;color:#64748b;margin-top:8px;line-height:1.6;">
+                        如需全量数据代采 / 企业去水印排版 / 爬虫与工具定制，可加作者微信 <b>peace-83</b>（备注：博萃定制）
+                    </div>
                 </div>
             ` : `
                 <div style="text-align:center;padding:8px 6px 4px;">

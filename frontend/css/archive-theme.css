@@ -921,6 +921,27 @@ body.wechat-theme .modal-overlay {
 }
 
 /* ── 响应式 ── */
+@media (max-width: 1280px) {
+    .archive-header-inner {
+        gap: 10px;
+        padding: 10px 16px;
+    }
+    .archive-brand-sub {
+        display: none;
+    }
+    .archive-tab {
+        padding: 6px 11px;
+        font-size: 12.5px;
+    }
+    .archive-header-actions {
+        gap: 6px;
+    }
+    .archive-header-btn {
+        padding: 0 10px;
+        font-size: 12px;
+    }
+}
+
 @media (max-width: 900px) {
     .archive-header-inner {
         padding: 10px 14px;

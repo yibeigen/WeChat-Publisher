@@ -49,6 +49,15 @@ _login_lock = threading.Lock()
 _poll_stop_event = threading.Event()
 
 
+def _reset_poll_stop_event() -> threading.Event:
+    """终止旧轮询线程并为本次扫码创建独立的停止事件，避免新线程 clear() 误唤醒旧线程"""
+    global _poll_stop_event
+    with _login_lock:
+        _poll_stop_event.set()
+        _poll_stop_event = threading.Event()
+        return _poll_stop_event
+
+
 def _set_login_state(status: str, message: str = "", progress: int = 0, qrcode: str = "", uuid_val: str = ""):
     with _login_lock:
         _login_state["status"] = status
@@ -134,21 +143,26 @@ def exchange_weread_token(auth_code: str, device_profile: dict = None) -> dict:
     return res
 
 
-def _background_poll_login(uuid_val: str, device_profile: dict):
+def _background_poll_login(uuid_val: str, device_profile: dict, stop_event: threading.Event):
     """后台长轮询监听微信扫码授权"""
-    _poll_stop_event.clear()
-    poll_url = f'https://long.open.weixin.qq.com/connect/l/qrconnect?f=json&uuid={uuid_val}'
+    base_poll_url = f'https://long.open.weixin.qq.com/connect/l/qrconnect?f=json&uuid={uuid_val}'
     poll_headers = {
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
     }
 
     s = get_weread_session()
     start_time = time.time()
-    while time.time() - start_time < 300 and not _poll_stop_event.is_set():
+    last_code = None
+    while time.time() - start_time < 300 and not stop_event.is_set():
+        req_start = time.time()
         try:
+            poll_url = f'{base_poll_url}&last={last_code}' if last_code else base_poll_url
             resp = s.get(poll_url, headers=poll_headers, timeout=28)
             res = resp.json()
             errcode = res.get('wx_errcode') if 'wx_errcode' in res else res.get('errcode')
+
+            if stop_event.is_set():
+                return
 
             if errcode == 405:
                 # 授权成功！注意：必须先标记为 exchanging，等换票入库真正完成后再置为 success，
@@ -208,18 +222,31 @@ def _background_poll_login(uuid_val: str, device_profile: dict):
                     return
 
             elif errcode == 404:
+                # 微信长轮询协议：收到 404（已扫码）后，后续请求必须携带 &last=404 才会挂起等待 405，
+                # 否则服务端会立即重复返回 404，导致高频刷接口触发 666 失效！
+                last_code = 404
                 _set_login_state("scanned", "已扫码，请在手机微信上点击确认登录", 60, uuid_val=uuid_val)
+                if time.time() - req_start < 1.0:
+                    time.sleep(1.0)
             elif errcode == 408:
-                # 继续等待
-                pass
-            elif errcode in (402, 403):
-                _set_login_state("expired", "二维码已过期，请点击重新刷新二维码", 0, uuid_val=uuid_val)
+                # 继续等待扫码
+                if time.time() - req_start < 1.0:
+                    time.sleep(1.0)
+            elif errcode == 403:
+                _set_login_state("expired", "已在手机端取消授权，请重新刷新二维码扫码", 0, uuid_val=uuid_val)
                 return
+            elif errcode in (402, 500, 666):
+                logger.warning("微信扫码轮询终止: uuid=%s errcode=%s res=%s", uuid_val, errcode, res)
+                _set_login_state("expired", f"二维码已失效 (code={errcode})，请点击重新刷新二维码", 0, uuid_val=uuid_val)
+                return
+            else:
+                logger.warning("微信扫码轮询未知状态码: uuid=%s errcode=%s res=%s", uuid_val, errcode, res)
+                time.sleep(1.5)
         except Exception as e:
             # 超时重试
             time.sleep(1)
 
-    if not _poll_stop_event.is_set():
+    if not stop_event.is_set():
         _set_login_state("expired", "扫码超时，请重新刷新二维码", 0, uuid_val=uuid_val)
 
 
@@ -286,7 +313,7 @@ def get_status():
 @auth_bp.route("/qrcode", methods=["GET", "POST"])
 def get_qrcode():
     """获取微信读书扫码登录二维码与 UUID"""
-    _poll_stop_event.set()  # 停止之前的轮询
+    stop_event = _reset_poll_stop_event()  # 停止之前的轮询并分配独立停止信号
     try:
         qr_data = get_qr_data()
         uuid_val = qr_data.get('uuid', '')
@@ -300,7 +327,7 @@ def get_qrcode():
         _set_login_state("scanning", "请使用微信扫描二维码授权登录", 20, qrcode=qr_img, uuid_val=uuid_val)
 
         # 启动后台监听线程（携带该次登录专属分配的设备指纹）
-        t = threading.Thread(target=_background_poll_login, args=(uuid_val, device_profile), daemon=True)
+        t = threading.Thread(target=_background_poll_login, args=(uuid_val, device_profile, stop_event), daemon=True)
         t.start()
 
         return jsonify({
